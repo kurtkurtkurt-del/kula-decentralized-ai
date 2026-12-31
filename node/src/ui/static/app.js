@@ -1274,7 +1274,7 @@ function whereText() {
     return;
   }
   $('where').classList.add('nomodel');
-  box.append('no model yet · ', el('b', '', 'start a chat'));
+  box.append(el('span', 'where-pre', 'no model yet · '), el('b', '', 'start a chat'));
 }
 
 // ---------- get this computer ready (31.12.2026): llama.cpp fetched and checked here, from a button

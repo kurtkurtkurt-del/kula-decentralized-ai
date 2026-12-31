@@ -163,8 +163,9 @@ export function candidates(): string[] {
   return list;
 }
 
-// In a folder whose programs have not been started here yet (a mac's first start takes up to a
-// minute, and a moved folder is looked over again): not ready until setup takes the mark away.
+// In a folder that is still being unpacked, or whose programs have not been started here yet (a
+// mac's first start takes up to a minute, and a moved folder is looked over again): not ready until
+// setup takes the mark away.
 const UNPROVEN = '.not-started-yet';
 const unproven = (dir: string): boolean => fs.existsSync(path.join(dir, UNPROVEN));
 
@@ -428,6 +429,7 @@ async function downloadRelease(plan: SetupPlan, log: Log, onProgress?: Progress)
   dropOldStages(dir);
   fs.rmSync(out, { recursive: true, force: true });
   fs.mkdirSync(out, { recursive: true });
+  fs.writeFileSync(path.join(out, UNPROVEN), '');   // taken away when all of it is in place
   // tar reads zip too (bsdtar on windows 10+ and macOS; gnu tar on linux only
   // handles .tar.gz, and those are what linux gets)
   const tar = tarProgram();
@@ -438,7 +440,6 @@ async function downloadRelease(plan: SetupPlan, log: Log, onProgress?: Progress)
     throw new Error(`the archive ${plan.downloads[0].name} has no ${rpc} inside (or no llama-server).\n` + buildInstructions());
   }
   if (plan.platform === 'darwin') {
-    fs.writeFileSync(path.join(out, UNPROVEN), '');
     const put = putInPlace(out, bin);
     if (!unproven(bin)) return put;   // another setup's, started already
     log('starting it once: macOS checks new programs the first time, up to a minute');
@@ -455,6 +456,7 @@ async function downloadRelease(plan: SetupPlan, log: Log, onProgress?: Progress)
   const placed = placeCudaRuntime(out, found.where);
   log(`cuda runtime: ${placed.length} files placed beside llama-server`);
   windowsRuntime(found.where, true, log);
+  fs.rmSync(path.join(out, UNPROVEN), { force: true });
   return out === bin ? found : putInPlace(out, bin);
 }
 

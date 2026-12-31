@@ -1170,3 +1170,23 @@ ul.wiz-steps li::before { content: "› "; color: var(--meta); }
 /* start a chat: the devices kula picked for the model */
 .plan-who { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .plan-who li { border: 1px solid var(--accent); background: var(--accent-soft); border-radius: 999px; padding: 5px 12px; font-size: 14px; }
+
+/* the header's own width decides, not the window's (31.12.2026): with the chat list and the brain
+   both open the middle is narrow on a wide window, and "start a chat" shrank to a dot. The two
+   buttons that have an icon keep only the icon; the words stay on "start a chat" and "devices". */
+.top { container: top / inline-size; z-index: 3; }
+@container top (max-width: 700px) {
+  .plan-btn, #open-mine { font-size: 0; gap: 0; padding: 7px 9px; margin-left: 0; }
+  #open-mine .mine-words { display: none; }
+  .plan-btn svg, #open-mine svg { width: 16px; height: 16px; }
+  .where-pre { display: none; }
+}
+@container top (max-width: 420px) {
+  .where { padding: 6px 8px; gap: 6px; flex-shrink: 0; max-width: 190px; }
+  .where.nomodel .dot { display: none; }
+  .devices-btn b:empty { min-width: 0; }
+  .top-right { gap: 2px; }
+  .top-right .icon { width: 30px; }
+  .devices-btn { padding: 6px 9px; }
+  #open-mine { margin-left: -6px; }
+}
