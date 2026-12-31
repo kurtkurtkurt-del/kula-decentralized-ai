@@ -6,10 +6,11 @@ await people(db);
 const S25 = { device: "samsung SM-S936B", soc: "SM8750", android: "16", ram_total_gb: 10.9, app_mem_cap_mb: 512, cpu_cores: 8, cpu_max_ghz: 4.47, gflops: 61.2, storage_free_gb: 180, battery_pct: 30, charging: true, largest_model_q4: "~3B" };
 const v03 = (free, read, low, high, at) => JSON.stringify({ schema: "passport/0.3", ...S25, ram_free_gb: free, mem_bw_gbs: 25.9, est_tps: 7.2, measured_at: at,
   mem_bw_read_gbs: read, best_threads: 4, budget: { ctx: 2048, reserve_gb: 0.5, ram_gb: free * 0.8 - 0.5 }, estimate: { fit_b: 4, tps_low: low, tps_high: high, source: "estimate" } });
-const js = JSON.stringify({ schema: "passport/0.2", ...S25, ram_free_gb: 4.9, mem_bw_gbs: 44.74, gflops: 0.02, est_tps: 37.3, approx: true, measured_at: "2026-10-21T10:20:00Z" });
-const pixel = JSON.stringify({ schema: "passport/0.2", device: "Google Pixel 8", soc: "Tensor G3", ram_total_gb: 8, ram_free_gb: 3.6, mem_bw_gbs: 14.2, est_tps: 3.9, measured_at: "2026-10-20T21:00:00Z" });
-const id = (n) => `eeeeeeee-0000-0000-0000-${String(n).padStart(12, "0")}`;
+// dates count back from now, never fixed: network_estimate looks at the last 30 days only
 const now = (h) => new Date(Date.now() - h * 3600_000).toISOString();
+const js = JSON.stringify({ schema: "passport/0.2", ...S25, ram_free_gb: 4.9, mem_bw_gbs: 44.74, gflops: 0.02, est_tps: 37.3, approx: true, measured_at: now(24) });
+const pixel = JSON.stringify({ schema: "passport/0.2", device: "Google Pixel 8", soc: "Tensor G3", ram_total_gb: 8, ram_free_gb: 3.6, mem_bw_gbs: 14.2, est_tps: 3.9, measured_at: now(2) });
+const id = (n) => `eeeeeeee-0000-0000-0000-${String(n).padStart(12, "0")}`;
 
 await asUser(db, ADA);
 await db.exec(`select public.passport_save('${v03(4.9, 38, 4.7, 9.3, now(48))}', '${id(1)}')`);
@@ -17,7 +18,7 @@ await db.exec(`select public.passport_save('${v03(4.2, 30, 3.7, 7.4, now(1))}', 
 await asUser(db, CAN);
 await db.exec(`select public.passport_save('${js}', '${id(3)}')`);
 await asUser(db, BERK);
-await db.exec(`select public.passport_save('${pixel.replace("2026-10-20T21:00:00Z", now(2))}', '${id(4)}')`);
+await db.exec(`select public.passport_save('${pixel}', '${id(4)}')`);
 
 console.log("\n— the catalog —");
 await asAnon(db);

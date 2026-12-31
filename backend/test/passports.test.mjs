@@ -3,7 +3,10 @@ import { build, check, mustBeRefused, asUser, asAnon, asService, rpc, one, peopl
 
 const db = await build("07_passports.sql");
 await people(db);
-const P = (tps, at = "2026-10-20T21:01:12Z") => JSON.stringify({ schema: "passport/0.1", device: "Google Pixel 8", soc: "Tensor G3", android: "15", ram_total_gb: 8, ram_free_gb: 3.6, app_mem_cap_mb: 512, cpu_cores: 9, cpu_max_ghz: 2.91, mem_bw_gbs: 14.2, gflops: 31.4, storage_free_gb: 41, battery_pct: 87, charging: true, largest_model_q4: "~3B", est_tps: tps, measured_at: at });
+// an hour ago, never a fixed date: network_nodes counts the last 30 days only, and a date written
+// here goes out of that window by itself (it did on 19.11.2026)
+const TODAY = new Date(Date.now() - 3600_000).toISOString();
+const P = (tps, at = TODAY) => JSON.stringify({ schema: "passport/0.1", device: "Google Pixel 8", soc: "Tensor G3", android: "15", ram_total_gb: 8, ram_free_gb: 3.6, app_mem_cap_mb: 512, cpu_cores: 9, cpu_max_ghz: 2.91, mem_bw_gbs: 14.2, gflops: 31.4, storage_free_gb: 41, battery_pct: 87, charging: true, largest_model_q4: "~3B", est_tps: tps, measured_at: at });
 const C1 = "aaaaaaaa-0000-0000-0000-000000000001", C2 = "aaaaaaaa-0000-0000-0000-000000000002";
 
 await asAnon(db);
