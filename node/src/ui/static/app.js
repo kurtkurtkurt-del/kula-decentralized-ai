@@ -3658,12 +3658,20 @@ const VIEWS = {
       }
       // one tap for someone who does not know the names (31.12.2026): the highest score that fits
       // what is free now, on the same measure as the list
-      const good = tree.flatMap((k) => k.series.flatMap((x) => x.models)).filter((m) => m.catalog && !m.off && !m.tight && m.score != null)
-        .sort((a, b) => b.score - a.score)[0];
-      if (good && !held) {
-        box.prepend(card(good.name, `${good.here ? 'already on this computer' : `${gb(good.size)} to download, once`} · the most capable one that fits what is free now`, () => { settings.model = good.id; saveSettings(); pickModel(good.id); }, 'a good start'));
+      const list = tree.flatMap((k) => k.series.flatMap((x) => x.models)).filter((m) => m.catalog && !m.off && m.score != null).sort((a, b) => b.score - a.score);
+      const good = list.find((m) => !m.tight);
+      // and a clearly better one this computer holds once other programs are closed: at most three
+      // quarters of what it could ever give, so "close them" is something a person can do
+      const max = Math.round((S.lineup.hereTotalMb ?? 0) * 0.7);
+      const better = listMode() === 'here' ? list.find((m) => m.tight && m.needMb <= max * 0.75 && m.score >= (good?.score ?? 0) + 10) : null;
+      const pickOne = (m, why, tag) => card(m.name, `${m.here ? 'already on this computer' : `${gb(m.size)} to download, once`} · ${why}`, () => { settings.model = m.id; saveSettings(); pickModel(m.id); }, tag);
+      if ((good || better) && !held) {
+        const top = [];
+        if (good) top.push(pickOne(good, 'the most capable one that fits what is free now', 'a good start'));
+        if (better) top.push(pickOne(better, `answers better, but slower: close other programs first, it needs about ${(better.needMb / 1024).toFixed(1)} GB`, 'better'));
+        box.prepend(...top);
         out.push(box);
-        box.children[0].after(para('or pick a maker, then a series, then the model:', 'hint'));
+        top.at(-1).after(para('or pick a maker, then a series, then the model:', 'hint'));
       } else out.push(para('pick a maker, then a series, then the model.', 'hint'), box);
       return out;
     }
