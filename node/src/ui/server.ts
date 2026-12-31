@@ -704,7 +704,7 @@ export async function startUi(opts: UiOptions): Promise<UiServer> {
       open.add(res);
       try {
         const r = await engine.chat(messages, (t) => sse.send({ t }), {
-          maxTokens: posNum(body.maxTokens, 1024, 32768), temperature: Number.isFinite(Number(body.temperature)) ? Math.max(0, Math.min(2, Number(body.temperature))) : 0.7, signal: ac.signal, use: guest ? 'guest' : 'chat',
+          maxTokens: posNum(body.maxTokens, 1024, 32768), temperature: Number.isFinite(Number(body.temperature)) ? Math.max(0, Math.min(2, Number(body.temperature))) : 0.7, ...(typeof body.think === 'boolean' ? { think: body.think } : {}), signal: ac.signal, use: guest ? 'guest' : 'chat',
           photos, onReading: (x) => sse.send({ reading: x.by, n: x.n, tight: x.tight }),
           // thinking in circles (ruminate.ts): numbers only, for the line under the thinking box
           onCircle: (x) => { if (!res.writableEnded) sse.send({ rum: { words: x.words, reuse: x.reuse } }); },

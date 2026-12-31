@@ -23,7 +23,7 @@ import { createHash } from 'node:crypto';
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'kula-loadchain-'));
 process.env.KULA_NODE_HOME = HOME;
 
-const { Engine, partBytes, OLD_APP_LINE, REFUSED_ASK, REFUSED_CHECKS, farFileLine } = await import('../src/ui/engine.ts');
+const { Engine, partBytes, thinkSwitch, OLD_APP_LINE, REFUSED_ASK, REFUSED_CHECKS, farFileLine } = await import('../src/ui/engine.ts');
 const { startUi } = await import('../src/ui/server.ts');
 const { ChatStore } = await import('../src/ui/store.ts');
 const { Usage } = await import('../src/ui/usage.ts');
@@ -792,4 +792,35 @@ test('partBytes: with tied embeddings the output slot is token_embd', () => {
   const r = { from: 1, to: 2, count: 2, output: true };
   assert.equal(partBytes([t('token_embd.weight', 600), t('blk.0.a', 7), t('blk.1.a', 100), t('output_norm.weight', 1)], r, 2).part, 701);
   assert.equal(partBytes([t('token_embd.weight', 600), t('blk.1.a', 100), t('output.weight', 50)], r, 2).part, 150);
+});
+
+test('think: a chat asks for it only when the person chose; a model whose template has the switch says so, others do not', async () => {
+  const asked: any[] = [];
+  const backend = http.createServer((req, res) => {
+    if (req.url === '/health') return void res.end('{"status":"ok"}');
+    let body = '';
+    req.on('data', (d) => { body += d; });
+    req.on('end', () => {
+      asked.push(JSON.parse(body).chat_template_kwargs);
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end('data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n');
+    });
+  });
+  await new Promise<void>((r) => backend.listen(0, '127.0.0.1', () => r()));
+  const { engine, dir, models } = engineFor([], { extra: { startBackend: async () => ({ port: (backend.address() as net.AddressInfo).port, stop: async () => {} }) } });
+  const ui = await startUi({ port: 0, engine, store: new ChatStore(path.join(dir, 'chats')), token: 'kula-' + 'cd'.repeat(20), eye: false });
+  const chat = (extra: object) => fetch(`${ui.url}api/chat`, { method: 'POST', headers: { 'content-type': 'application/json', origin: `http://127.0.0.1:${ui.port}`, 'sec-fetch-site': 'same-origin' }, body: JSON.stringify({ messages: [{ role: 'user', content: 'x' }], ...extra }) }).then((r) => r.text());
+  try {
+    const st = await engine.load({ model: 'toy', mode: 'here', ctx: 1024 }, () => {});
+    assert.equal('thinks' in st.loaded!, false);
+    asked.length = 0;
+    for (const e of [{}, { think: true }, { think: false }, { think: 'yes' }]) await chat(e);
+    assert.deepEqual(asked, [undefined, { enable_thinking: true }, { enable_thinking: false }, undefined]);
+    const key = 'tokenizer.chat_template', val = '{% if enable_thinking %}<think>{% endif %}';
+    const f = path.join(models, 'switch.gguf');
+    fs.writeFileSync(f, Buffer.concat([Buffer.from('GGUF'), u32(3), u64(0), u64(1), str(key), u32(8), str(val)]));
+    assert.equal(thinkSwitch(f), true);
+    assert.equal(thinkSwitch(path.join(models, FILE)), false);
+    assert.equal(thinkSwitch(path.join(models, 'none.gguf')), false);
+  } finally { await ui.close(); await engine.close(); backend.close(); }
 });

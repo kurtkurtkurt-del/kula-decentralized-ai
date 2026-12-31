@@ -90,7 +90,7 @@ export function apiChat(dev: Device, messages: WireMessage[], onToken: (t: strin
   const p = (async (): Promise<Reply> => {
     const res = await fetch(`http://127.0.0.1:${dev.apiPort}/chat`, {
       method: 'POST', headers: { 'content-type': 'application/json', ...apiAuth(dev.apiPort) }, signal: ac.signal,
-      body: JSON.stringify({ messages, maxTokens: opts.maxTokens, temperature: opts.temperature, reset: !!opts.reset, ...(opts.think === false ? { think: false } : {}) }),
+      body: JSON.stringify({ messages, maxTokens: opts.maxTokens, temperature: opts.temperature, reset: !!opts.reset, ...(typeof opts.think === 'boolean' ? { think: opts.think } : {}) }),
     });
     let text = '';
     let last: any = null;

@@ -240,6 +240,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .attach:disabled { opacity: 0.35; cursor: default; }
 .attach svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .attach svg circle { fill: currentColor; stroke: none; }
+.think { height: 30px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line2); background: none; color: var(--mute); font: inherit; font-size: 13px; white-space: nowrap; flex: none; }
+.think:hover { background: var(--hover); color: var(--words); }
+.think[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 .composer.drop { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 6%, var(--card)); }
 .shots { display: flex; gap: 8px; flex-wrap: wrap; padding: 2px 0 4px; }
 .shot { position: relative; margin: 0; width: 64px; height: 64px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line2); background: var(--sunk); }

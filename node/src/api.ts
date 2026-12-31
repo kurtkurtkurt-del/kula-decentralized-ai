@@ -390,8 +390,8 @@ export async function startApiServer(opts: ApiOptions): Promise<ApiServer> {
           min_p: 0.05,
           repeat_penalty: 1.1,
           cache_prompt: !body.reset,
-          // a thinking model answers at once (the test question after a load); others ignore it
-          ...(body.think === false ? { chat_template_kwargs: { enable_thinking: false } } : {}),
+          // whether a model with that switch thinks before it answers; not said: as the model does; others ignore it
+          ...(typeof body.think === 'boolean' ? { chat_template_kwargs: { enable_thinking: body.think } } : {}),
         }),
       });
       if (!upstream.ok || !upstream.body) throw new Error(`llama-server: ${upstream.status} ${await upstream.text().catch(() => '')}`);

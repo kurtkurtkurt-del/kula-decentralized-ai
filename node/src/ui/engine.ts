@@ -38,7 +38,7 @@ import { hasLocalGpu, planForSplit, openSplit, startSplitServer, type MakeTunnel
 import { explainPlan, TooBig, workerSide, type Plan } from '../planner.js';
 import { learnDevice, learnSplit, readSpeeds, splitKey, splitScale, MIN_TOKENS } from '../learn.js';
 import { effFromTps, type SimModel } from '../sim.js';
-import { simModelOf } from '../gguf.js';
+import { readGgufMeta, simModelOf } from '../gguf.js';
 import { publicName } from '../devicenames.js';
 import { freeRamMB, totalRamMB, measureBandwidth, sourceAddressTo, lanIPv4 } from '../sysinfo.js';
 import { serveModel } from '../modelserve.js';
@@ -272,8 +272,10 @@ export interface DeviceRow { id: string; name: string; local: boolean; busy: boo
 // road (24.11.2026, docs/BAGLANTI.md Y4): how the part is reached ('here' for this computer's);
 // wireMb (D2): the MB this computer sent to that device while the model loaded (null: this computer)
 export interface Part { id: string; name: string; local: boolean; mb: number; layers: number; road?: RoadKind | null; wireMb?: number | null }
+// thinks: the model can think before it answers and takes the switch for it (chat's `think`), and the
+// device that answers is one that knows the switch; absent otherwise
 // sees: photos go straight to the loaded model (a vision model loaded "here" with its image encoder)
-export interface Loaded { mode: Mode; model: { id: string; name: string; file: string; size: number }; ctx: number; devices: DeviceRow[]; since: number; parts?: Part[]; sees?: boolean }
+export interface Loaded { mode: Mode; model: { id: string; name: string; file: string; size: number }; ctx: number; devices: DeviceRow[]; since: number; parts?: Part[]; sees?: boolean; thinks?: boolean }
 // D3: the test question after a load, in one line. ok: true it works, false it does not, null
 // it could not be confirmed (no answer in time)
 export interface LoadCheck { ok: boolean | null; line: string }
@@ -442,6 +444,12 @@ export function partBytes(tensors: Pick<GgufTensor, 'name' | 'bytes' | 'exact'>[
     if (b <= HASH_THRESHOLD) small += b;
   }
   return { part, small };
+}
+
+/** whether this model's own chat template has the switch for thinking before the answer (llama.cpp's
+ *  enable_thinking); a file that cannot be read has none */
+export function thinkSwitch(file: string): boolean {
+  try { return /\benable_thinking\b/.test(String(readGgufMeta(file)['tokenizer.chat_template'] ?? '')); } catch { return false; }
 }
 
 // how a worker is reached, in preflight.ts's words
@@ -2710,7 +2718,7 @@ export class Engine {
       for (const r of cluster.stamped) this.reach.set(r.id, { r: { ok: !cluster.skipped.some((s) => s.peer?.id === r.id) }, at: Date.now() });
       for (const s of cluster.skipped) if (s.peer) { plan.push(`${s.peer.name} left out: ${s.why}.`); this.reach.set(s.peer.id, { r: { ok: false, reason: s.why }, at: Date.now() }); }
       this.cluster = cluster;
-      this.loaded = { mode, model: { id: cat?.id ?? `local:${localOnly!.name}`, name: modelName, file: path.basename(file), size }, ctx, devices: [], since: Date.now(), ...(splitParts ? { parts: splitParts } : {}), sees: mode === 'here' && !!mmproj };
+      this.loaded = { mode, model: { id: cat?.id ?? `local:${localOnly!.name}`, name: modelName, file: path.basename(file), size }, ctx, devices: [], since: Date.now(), ...(splitParts ? { parts: splitParts } : {}), sees: mode === 'here' && !!mmproj, ...((mode === 'here' || mode === 'split') && thinkSwitch(file) ? { thinks: true } : {}) };
       this.plan = plan;
       this.lastLoad = { ...req };
       // only a model on this computer has a shape to learn from (mode phone: the file is on the phone)
@@ -2762,7 +2770,7 @@ export class Engine {
   // how they were answered (`photos`), with the reading for the page to keep.
   // `onCircle` (ruminate.ts): told when the thinking starts going in circles, and at each check
   // after that while it still thinks; numbers only. The reply says `circled` when it did.
-  async chat(messages: Message[], onToken: (t: string) => void, o: { retried?: boolean; maxTokens?: number; temperature?: number; signal?: AbortSignal; use?: Use; photos?: string[]; onReading?: (r: { by: string; n: number; tight: boolean }) => void; onCircle?: (r: CircleState) => void } = {}): Promise<Reply & { stopped?: boolean; looped?: boolean; circled?: boolean; photos?: PhotoNote }> {
+  async chat(messages: Message[], onToken: (t: string) => void, o: { retried?: boolean; maxTokens?: number; temperature?: number; think?: boolean; signal?: AbortSignal; use?: Use; photos?: string[]; onReading?: (r: { by: string; n: number; tight: boolean }) => void; onCircle?: (r: CircleState) => void } = {}): Promise<Reply & { stopped?: boolean; looped?: boolean; circled?: boolean; photos?: PhotoNote }> {
     if (!this.cluster || !this.loaded) throw new Error('no model loaded: open connect and load one');
     const loaded = this.loaded;
     const photos = checkPhotos(o.photos);
@@ -2809,7 +2817,7 @@ export class Engine {
         if (!first) first = Date.now() - t0; pieces++; shown += t; onToken(t);
         if (circle.push(t) && o.onCircle) { try { o.onCircle(circle.state()); } catch {} }
         if (guard.push(t)) { looped = true; ac.abort(); }
-      }, { maxTokens: o.maxTokens, temperature: o.temperature, signal: ac.signal });
+      }, { maxTokens: o.maxTokens, temperature: o.temperature, think: o.think, signal: ac.signal });
       const r = looped ? { ...r0, stopped: true, looped: true } : me.halted ? { ...r0, stopped: true, ...circled() } : { ...r0, ...circled() };
       if (looped) {
         this.loopCount = { n: this.loopCount.n + 1, at: Date.now(), model: loaded.model.id };

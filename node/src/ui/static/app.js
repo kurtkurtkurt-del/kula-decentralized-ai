@@ -910,7 +910,8 @@ async function answer(cont = false) {
   const said = feed('executor', `question sent to ${MODE_WORD[S.status?.loaded?.mode] ? `the ${MODE_WORD[S.status.loaded.mode]} model` : 'the model'}, waiting for the first word…`, { active: true });
   try {
     const asker = msgs[index - 1];
-    await postSse('chat', { messages: history, maxTokens: settings.maxTokens, temperature: settings.temperature }, (ev) => {
+    const think = thinksFirst();
+    await postSse('chat', { messages: history, maxTokens: settings.maxTokens, temperature: settings.temperature, ...(think === null ? {} : { think }) }, (ev) => {
       if (typeof ev.reading === 'string') { m.meta = { reading: { by: ev.reading, n: ev.n, tight: !!ev.tight } }; feed('executor', `${ev.reading} reads the photo on this computer${ev.tight ? ' (memory is tight)' : ''}…`); paintLive(); }
       if (typeof ev.t === 'string') { if (!first) first = performance.now() - t0; pieces++; m.content += ev.t; paintLive(); }
       // thinking in circles (ruminate.ts): the line under the box; the brain's card shows by its next look
@@ -958,6 +959,31 @@ function setBusy(on) {
 
 const input = $('input');
 function grow(t) { t.style.height = 'auto'; t.style.height = `${Math.min(t.scrollHeight, window.innerHeight * 0.4)}px`; }
+// "think first" (31.12.2026): only for a model that has the switch (status.loaded.thinks). It thinks,
+// as the model does by itself, except the small Qwen3.5s: measured that day, thinking, 0.8B gave no
+// answer to 4 of 6 easy questions in 1500 tokens (48 s each); Qwen3 1.7B always came to one, and a
+// better one. The choice is kept per model in this browser.
+const ANSWERS_AT_ONCE = /qwen3\.5-(0\.8|2|4)b/i;
+function thinksFirst() {
+  const l = S.status?.loaded;
+  if (!l?.thinks) return null;
+  const kept = settings.think?.[l.model.id];
+  return typeof kept === 'boolean' ? kept : !ANSWERS_AT_ONCE.test(l.model.file ?? '');
+}
+function renderThink() {
+  const b = $('think'), on = thinksFirst();
+  b.hidden = on === null;
+  if (on === null) return;
+  b.setAttribute('aria-pressed', String(on));
+  b.title = on ? 'it thinks before it answers: slower, better at hard questions. tap to answer at once' : 'it answers at once. tap to let it think first: slower, better at hard questions';
+}
+$('think').addEventListener('click', () => {
+  const l = S.status?.loaded;
+  if (!l) return;
+  settings.think = { ...settings.think, [l.model.id]: !thinksFirst() };
+  saveSettings();
+  renderThink();
+});
 function updateSend() { $('send').disabled = (!input.value.trim() && !shots.length) || !!S.streaming || input.disabled; }
 input.addEventListener('input', () => { grow(input); updateSend(); renderSkillPick(); });
 // the / list's keys come first: while it is open, enter and tab pick instead of sending
@@ -1762,6 +1788,7 @@ async function refreshStatus() {
   if (!isGuest() && ($('app').classList.contains('brain-open') || Date.now() - brainAt > 15000)) await refreshBrain();
   whereText();
   updateEmpty();
+  renderThink();
   renderChatModel();
   if ($('app').classList.contains('brain-open')) renderBrain();
   if ($('connect').open) renderLoadState();
