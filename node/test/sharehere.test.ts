@@ -1,7 +1,16 @@
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { ShareHere } from '../src/ui/sharehere.ts';
 import type { ShareHandle, ShareOptions } from '../src/share.ts';
+
+// an empty home: the anchor switch of the computer running the tests (its ~/.kula-node/anchor.json)
+// must not decide what they see
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'kula-sharehere-'));
+process.env.KULA_NODE_HOME = HOME;
+after(() => fs.rmSync(HOME, { recursive: true, force: true }));
 
 function fakeStarter(seen: ShareOptions[], stops: { n: number }) {
   return async (opts: ShareOptions): Promise<ShareHandle> => {
