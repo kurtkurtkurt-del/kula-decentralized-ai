@@ -521,13 +521,13 @@ test('where: a network → local → the devices (trusted ones that answer come 
 });
 
 test('where: a network → far away → the devices → the model → the plan; a model given off the model step does nothing', () => {
-  let w: any = wiz.next(wiz.next(wiz.startWhere({ kind: 'code' }), { type: 'where', where: 'net' }), { type: 'range', range: 'far', rows: wiz.whereRows([P.far, P.tabW]) });
+  let w: any = wiz.next(wiz.next(wiz.startWhere({ kind: 'code' }), { type: 'where', where: 'net' }), { type: 'range', range: 'far', rows: wiz.whereRows([{ ...P.far, far: false, reachedBy: 'mapped' }, P.tabW]) });
   assert.equal(w.step, 'devices');
   assert.equal(w.kind, 'code');
   assert.deepEqual(w.ticked, ['f1']);
   assert.equal(wiz.next(w, { type: 'model', id: 'b' }).step, 'devices');
   w = wiz.next(w, { type: 'continue' });
-  w = wiz.next(w, { type: 'model', id: 'd', plan: wiz.choose({ model: MODELS[3], rows: wiz.tickRows(wiz.whereRows([P.far, P.tabW]), w.ticked), here: HERE_BIG }) });
+  w = wiz.next(w, { type: 'model', id: 'd', plan: wiz.choose({ model: MODELS[3], rows: wiz.tickRows(wiz.whereRows([{ ...P.far, far: false, reachedBy: 'mapped' }, P.tabW]), w.ticked), here: HERE_BIG }) });
   assert.equal(w.step, 'plan');
   assert.equal(w.mode, 'split');
   assert.deepEqual(w.picked, ['here', 'f1']);
@@ -791,4 +791,41 @@ test('probe: a paired wi-fi phone mdns heard at a new address is kept there once
   await phone.close();
   await impostor.close();
   sink.close();
+});
+
+test('where rows: far is any road off this network; a relay carries words only and never holds a part; the local network leaves the far ones out', () => {
+  const net = (id: string, o: Record<string, unknown>) => ({ ...P.pixel, id, name: id, ...o });
+  const peers = [net('wifi', {}), net('door', { reachedBy: 'ipv6' }), net('hop', { via: 'anchor' }), { ...P.far, name: 'relayed' }];
+  const rows = wiz.whereRows(peers);
+  assert.deepEqual(Object.fromEntries(rows.map((r: any) => [r.name, [r.far, r.relay, r.via[0]]])), { wifi: [false, false, 'wi-fi'], door: [true, false, 'internet'], hop: [true, false, 'anchor'], relayed: [true, true, 'relay'] });
+  assert.deepEqual(wiz.whereRows(peers, 'local').map((r: any) => r.name), ['wifi']);
+  assert.equal(wiz.whereRows(peers, 'far').length, 4);
+  const only = wiz.tickRows(wiz.whereRows([peers[3]]), ['f1']);
+  assert.equal(wiz.choose({ model: M(7000), rows: only, here: HERE_SMALL }).mode, null, 'no split over a relay');
+  assert.deepEqual(wiz.whereDots({ where: 'here' }), ['where', 'model', 'load']);
+  assert.equal(wiz.whereDots({ where: 'net' }).length, 5);
+});
+
+test('the rows the server really sends (engine.peers): ready with its ways, ticked; every record id ticks it', async () => {
+  const os = await import('node:os'); const fs = await import('node:fs'); const path = await import('node:path');
+  const { Engine } = await import('../src/ui/engine.ts');
+  const { writePeers } = await import('../src/peers.ts');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kula-wiz-'));
+  const rec = (o: object) => ({ name: 'pixel', named: true, host: '10.0.0.5', port: 50551, secret: '', fp: 'a'.repeat(64), pin: null, paired_at: '2026-11-01T00:00:00.000Z', kind: 'phone', ram: 4000, bw: 10, added_at: '2026-11-01T00:00:00.000Z', ...o });
+  const file = path.join(dir, 'peers.json');
+  writePeers([rec({ id: 'w1' }), rec({ id: 'cable:S', host: '127.0.0.1', cable: { serial: 'S' } })] as any, file);
+  const engine: any = new Engine({ peersFile: file, llama: null, modelDirs: [dir] } as any);
+  try {
+    engine.reach.set('w1', { r: { ok: true, ms: 7 }, at: Date.now() });
+    const peers = engine.peers();
+    assert.equal(peers.length, 1);
+    const [row] = wiz.whereRows(peers);
+    assert.equal(row.state, 'ready');
+    assert.equal(row.ms, 7);
+    assert.equal(row.id, 'w1');
+    assert.deepEqual([...row.ids].sort(), ['cable:S', 'w1']);
+    assert.deepEqual([...row.via].sort(), ['cable', 'wi-fi']);
+    assert.deepEqual(wiz.whereTicked([row]), ['w1']);
+    assert.deepEqual(wiz.tickRows([row], ['cable:S']).map((r: any) => r.ticked), [true]);
+  } finally { await engine.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });

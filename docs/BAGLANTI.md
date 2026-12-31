@@ -6,8 +6,9 @@ sırayla atacağız. Bugün kurulu olan yollar [INTERNET.md](INTERNET.md) ve [AN
 
 31.12.2026: adım 1 (model taşınmaz) ve adım 2 (bir cihaz, bir satır) ile D1–D4 bilgisayarlarda kodda
 ve testlerde var; gerçek iki cihazda henüz denenmedi. Telefon uygulamasında `/prepare` yok: ona
-giden parça eskisi gibi ağdan geçer. Adım 3'ün (tek akış) yalnız iç
-adımları yazıldı (`wizard.js`), sayfaya bağlı değil.
+giden parça eskisi gibi ağdan geçer. Adım 3
+(tek akış) sayfada: nerede, hangi ağ, cihazlar, model, plan; deneme cihazlarıyla gezildi, gerçek
+cihazla henüz değil.
 
 ## amaç
 

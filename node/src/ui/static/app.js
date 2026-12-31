@@ -405,8 +405,8 @@ async function chatModelAct(act) {
   if (act === 'pick-model') return openConnect(false, false, 'chat');
   if (act === 'pick-mode') {
     await openConnect(false, false, 'chat');
-    // the sheet starts at the model: this chat's, so it lands on "how it runs"
-    if ((W.step === 'model' || W.step === 'mode') && S.models.some((m) => m.id === ran.model)) { settings.model = ran.model; saveSettings(); go({ type: 'model', id: ran.model }); }
+    // straight to this chat's model and what kula picks for it; "change" there asks how it runs
+    if (S.models.some((m) => m.id === ran.model)) { settings.model = ran.model; saveSettings(); planModel(ran.model); }
     return;
   }
   if (act === 'devices') return openDevices();
@@ -2879,7 +2879,7 @@ let W = wiz.initial(settings.way);
 let wizSig = '';
 let wizStepShown = '';
 let wizRun = 0;                         // bumps on every open: answers for an older walk are dropped
-const draft = { code: '', address: '', fp: '' };
+const draft = { code: '', address: '', fp: '', invite: '' };
 let found = { list: null, looking: false, error: null };   // GET discover
 let wizPairing = false;
 let wizModelsProbed = 0;
@@ -2914,6 +2914,22 @@ function enterStep() {
     postJson('peers/probe').then((list) => { if (run !== wizRun) return; S.peers = list; wizModelsProbed = Date.now(); renderPeers(); })
       .catch(() => {})
       .finally(() => { if (run !== wizRun || W.step !== 'pick') return; wizPickChecking = false; if (!wizPickTouched) wizPick = null; renderWiz(true); });
+  }
+  if (inWhere() && (W.step === 'devices' || W.step === 'plan')) {
+    // who answers is looked at again; ticks the person did not touch follow it, and so does the plan
+    const step = W.step;
+    wizPickChecking = true; renderWiz(true);
+    Promise.all([postJson('peers/probe'), getJson('lineup').catch(() => null)]).then(([list, l]) => {
+      if (run !== wizRun) return;
+      S.peers = list; if (l) S.lineup = l; wizModelsProbed = Date.now(); renderPeers();
+    }).catch(() => {}).finally(() => {
+      if (run !== wizRun) return;
+      wizPickChecking = false;
+      if (W.step !== step) return;
+      if (step === 'devices' && !wizPickTouched) W = wiz.next(W, { type: 'ticked', ids: [...new Set([...wiz.whereTicked(wiz.whereRows(S.peers, W.range)), ...(W.peerId && W.ticked.includes(W.peerId) ? [W.peerId] : [])])] });
+      if (step === 'plan') W = wiz.next(W, { type: 'planned', plan: planFor(W.model) });
+      renderWiz(true);
+    });
   }
   if (W.step === 'load') wizLoad(run);
   if (W.step === 'done') setTimeout(() => { if ($('connect').open) $('connect').close(); input.focus(); }, 700);
@@ -3013,7 +3029,7 @@ function renderPool() {
     go1.addEventListener('click', async () => {
       settings.model = best.id; saveSettings();
       await openConnect();
-      if (W.step === 'model' || W.step === 'mode') go({ type: 'model', id: best.id });
+      planModel(best.id);
     });
     box.appendChild(go1);
   }
@@ -3121,14 +3137,36 @@ function memoryTogether() {
 // the same shares memoryTogether adds up.
 function fitContext(phone) {
   return {
-    here: { max: Math.round((S.lineup?.hereTotalMb ?? 0) * 0.7), now: Math.round((S.lineup?.hereFreeMb ?? 0) * 0.7) },
-    devices: poolPeers().filter((p) => p.ram).map((p) => ({ name: p.name, mb: Math.round(p.ram * 0.75) })),
+    here: { max: Math.round((S.lineup?.hereTotalMb ?? 0) * 0.7), now: Math.round((inWhere() ? hereFreeMb() : S.lineup?.hereFreeMb ?? 0) * 0.7) },
+    // start a chat: the devices ticked a step before; elsewhere the counted ones
+    devices: (inWhere() ? whereRowsNow().filter((r) => r.ticked && r.state === 'ready' && !r.relay) : poolPeers()).filter((p) => p.ram).map((p) => ({ name: p.name, mb: Math.round(p.ram * 0.75) })),
     phone: phone?.ram ? { name: phone.name, mb: Math.round(phone.ram * 0.75) } : null,
     llama: !!S.status?.llama,
   };
 }
 // the mode the list is for: start a chat picks it first (modeFirst); other ways count everything together
-const listMode = () => (W.modeFirst && W.mode ? W.mode : null);
+const inWhere = () => W.flow === 'where';
+const listMode = () => (inWhere() ? (W.where === 'here' ? 'here' : 'split') : W.modeFirst && W.mode ? W.mode : null);
+
+// ---- start a chat (docs/BAGLANTI.md A1-A6): where, with whom, which model; how it runs is chosen here
+// what this computer has free for a model: what runs now is closed first, so its part counts as free
+function hereFreeMb() {
+  const l = S.status?.loaded;
+  const part = !l ? 0 : l.parts ? l.parts.find((p) => p.local)?.mb ?? 0 : l.devices.some((d) => d.local) ? l.model.size / 1048576 : 0;
+  return Math.min(S.lineup?.hereTotalMb || Infinity, (S.lineup?.hereFreeMb ?? 0) + part);
+}
+const whereRowsNow = () => wiz.tickRows(wiz.whereRows(S.peers, W.range), W.ticked);
+function planFor(id) {
+  const m = wiz.modelRows(S.models).find((x) => x.id === id) ?? null;
+  return wiz.choose({ model: m && { id: m.id, name: m.name, needMb: m.needMb, catalog: !!m.catalog }, rows: whereRowsNow(), here: { freeMb: hereFreeMb(), llama: !!S.status?.llama } });
+}
+const pickModel = (id) => go({ type: 'model', id, ...(inWhere() && W.where === 'net' ? { plan: planFor(id) } : {}) });
+// from outside the walk (the strip's best model, an old chat's): every device that answers, this model, its plan
+function planModel(id) {
+  if (!inWhere() || W.step === 'load') return;
+  W = { ...W, where: 'net', range: 'far', ticked: wiz.whereTicked(wiz.whereRows(S.peers)), step: 'model' };
+  pickModel(id);
+}
 function pickTree(phone) {
   const ctx = fitContext(phone);
   const mode = listMode();
@@ -3217,7 +3255,7 @@ function modelButton(m, phone) {
   if (m.off) b.disabled = true;
   // for a photo (W.vision) it runs on this computer: only there does the model get the photo itself
   else if (W.vision) b.addEventListener('click', () => { settings.model = m.id; settings.mode = 'here'; saveSettings(); W = wiz.next(W, { type: 'model', id: m.id }); go({ type: 'mode', mode: 'here' }); });
-  else b.addEventListener('click', () => { settings.model = m.id; saveSettings(); go({ type: 'model', id: m.id }); });
+  else b.addEventListener('click', () => { settings.model = m.id; saveSettings(); pickModel(m.id); });
   return b;
 }
 // The "+" for a photo (10.11.2026): only the models that see photos, flat, each judged for this
@@ -3303,10 +3341,10 @@ const VIEWS = {
     const last = settings.way;
     const box = el('div', 'choices');
     box.append(
-      choice('usb cable', 'the phone plugged into this computer', () => go({ type: 'way', way: 'cable' }), last === 'cable' ? 'last time' : null),
-      choice('same wi-fi', 'or the phone\'s hotspot', () => go({ type: 'way', way: 'wifi' }), last === 'wifi' ? 'last time' : null),
+      choice('usb cable', 'an android phone plugged into this computer', () => go({ type: 'way', way: 'cable' }), last === 'cable' ? 'last time' : null),
+      choice('same wi-fi', 'a phone or another computer; the phone\'s hotspot works too', () => go({ type: 'way', way: 'wifi' }), last === 'wifi' ? 'last time' : null),
     );
-    return [q('how is the phone connected?'), box];
+    return [q(inWhere() ? 'how is the new device connected?' : 'how is the phone connected?'), box];
   },
 
   'cable-plug': () => {
@@ -3355,12 +3393,12 @@ const VIEWS = {
     const name = S.peers.find((x) => x.id === W.peerId)?.name ?? 'your phone';
     return [q(`connected ✓ ${name}`),
       para(W.way === 'cable' ? 'over the usb cable. keep it plugged in while you chat.' : 'over this network. the phone keeps this computer for next time.'),
-      row(btn('next: pick a model', 'primary big', () => go({ type: 'continue' })), btn('+ add one more', 'pill big', () => go({ type: 'another' })))];
+      inWhere() ? row(btn('back to the devices', 'primary big', () => go({ type: 'continue' }))) : row(btn('next: pick a model', 'primary big', () => go({ type: 'continue' })), btn('+ add one more', 'pill big', () => go({ type: 'another' })))];
   },
 
   'wifi-share': () => [
-    q('on the phone: open share this phone and press start'),
-    steps(['open kula on the phone.', 'tap share this phone.', 'press start: it shows a qr, an address and a code.']),
+    q('on the other device: open kula and start sharing'),
+    steps(['a phone: tap share this phone, then start.', 'a computer: devices → share this computer → start sharing.', 'it shows an address and a code: keep it open.']),
     para('both on the same wi-fi, or this computer on the phone\'s hotspot.', 'hint'),
     row(btn('it\'s on', 'primary big', () => go({ type: 'share-on' }))),
   ],
@@ -3380,12 +3418,12 @@ const VIEWS = {
   },
 
   'wifi-code': () => {
-    const out = [q('type the code you see on the phone')];
+    const out = [q('type the code the other device shows')];
     const inputs = [];
     if (W.found) out.push(para(`${W.found.name} · ${W.found.host}:${W.found.port}`, 'wiz-name'));
     else {
       const [a, ai] = field('its address', 'address', { placeholder: '192.168.1.20:50551', inputmode: 'url', cls: 'addr' });
-      out.push(para('the address is under the qr on the phone.', 'hint'), a);
+      out.push(para('the address is under its qr.', 'hint'), a);
       inputs.push(ai);
     }
     const [f, fi] = field('the code', 'code', { placeholder: '16 letters and digits', maxlength: '40', inputmode: 'text', cls: 'code' });
@@ -3455,7 +3493,7 @@ const VIEWS = {
     if (!maker) {
       out.push(q('which model?'));
       // the mode picked first (19.11.2026): say what the list is measured against
-      const MODE_NOTE = { here: 'runs on this computer alone: models are judged by its memory.', phone: `runs on ${phone?.name ?? 'the phone'} alone: models are judged by its memory.`, apart: 'runs apart: every device holds a whole copy, so a model has to fit on each one that should answer.', split: 'runs split: the parts are spread over this computer and your devices, so their memory counts together.' };
+      const MODE_NOTE = { here: 'runs on this computer alone: models are judged by its memory.', phone: `runs on ${phone?.name ?? 'the phone'} alone: models are judged by its memory.`, apart: 'runs apart: every device holds a whole copy, so a model has to fit on each one that should answer.', split: inWhere() ? (() => { const on = whereRowsNow().filter((r) => r.ticked).map((r) => r.name); return on.length ? `judged by this computer and ${on.join(', ')} together; kula uses only what the model needs.` : 'no device is ticked: models are judged by this computer alone.'; })() : 'runs split: the parts are spread over this computer and your devices, so their memory counts together.' };
       if (listMode() && pickKind !== 'mine') out.push(para(MODE_NOTE[listMode()], 'hint mode-note'));
       const note = loadedNote();
       if (note) out.push(note);
@@ -3536,8 +3574,8 @@ const VIEWS = {
         return out;
       }
       const box = el('div', 'choices pick-list');
-      const held = phone?.holds ? S.models.find((m) => m.file === phone.holds) : null;
-      if (held) box.appendChild(card(held.name, `already on ${phone.name}: no download`, () => { settings.model = held.id; saveSettings(); go({ type: 'model', id: held.id }); }, 'on the phone'));
+      const held = phone?.holds && !(inWhere() && W.where === 'here') ? S.models.find((m) => m.file === phone.holds) : null;
+      if (held) box.appendChild(card(held.name, `already on ${phone.name}: no download`, () => { settings.model = held.id; saveSettings(); pickModel(held.id); }, 'on the phone'));
       for (const k of tree) {
         const all = k.series.flatMap((x) => x.models);
         box.appendChild(card(k.name, `${k.by} · ${count(all)}`, () => goTo(k.id, k.series.length === 1 ? k.series[0].id : null), mark(all), all.every((m) => m.off)));
@@ -3621,6 +3659,82 @@ const VIEWS = {
     return out;
   },
 
+  // ---- start a chat: where, with whom (A1-A3), and what kula picked (A6)
+  where: () => {
+    const n = wiz.whereTicked(wiz.whereRows(S.peers)).length;
+    const l = S.status?.loaded;
+    const box = el('div', 'choices');
+    box.append(
+      choice('this computer', 'the model runs here alone', () => go({ type: 'where', where: 'here' })),
+      choice('a network', n ? `together with your devices: ${n} answer${n === 1 ? 's' : ''} now` : 'together with your other devices, for models too big for this computer', () => go({ type: 'where', where: 'net' })),
+    );
+    return [q('where should it run?'), ...(l ? [para(`${l.model.name} is loaded on ${l.devices.map((d) => d.name).join(', ')}. it closes when a new one loads.`, 'hint')] : []), box];
+  },
+
+  range: () => {
+    const n = (range) => { const k = wiz.whereTicked(wiz.whereRows(S.peers, range)).length; return k ? ` · ${k} answer${k === 1 ? 's' : ''} now` : ''; };
+    const pickRange = (range) => { wizPickTouched = false; go({ type: 'range', range, rows: wiz.whereRows(S.peers, range) }); };
+    const box = el('div', 'choices');
+    box.append(
+      choice('local network', `the same wi-fi, or a cable${n('local')}`, () => pickRange('local')),
+      choice('far away', `over the internet, with the ones nearby too${n('far')}`, () => pickRange('far')),
+    );
+    return [q('where are the devices?'), box];
+  },
+
+  devices: () => {
+    const rows = whereRowsNow();
+    const out = [q('with which devices?'), para('the ones that answer are ticked. kula uses only those the model needs; this computer always takes part when it is shared.')];
+    if (wizPickChecking) out.push(waiting('checking which devices answer…'));
+    const box = el('div', 'pick-list');
+    box.setAttribute('role', 'group');
+    box.setAttribute('aria-label', 'devices');
+    for (const r of rows) box.appendChild(deviceRow(r, { on: r.ticked, toggle: () => { wizPickTouched = true; go({ type: 'tick', id: r.id, ids: r.ids }); } }));
+    if (!rows.length) box.appendChild(para(W.range === 'local' ? 'no device on this network yet: add the first one, once.' : 'no device yet: add the first one, once.', 'none'));
+    out.push(box, row(btn('next: the model', 'primary big', () => go({ type: 'continue' })), btn('+ add a device', 'pill big', () => go({ type: 'add' }))));
+    return out;
+  },
+
+  // a device far away joins with an invite: this computer joins the anchor that made it (docs/ANCHOR.md)
+  invite: () => {
+    const ta = el('textarea');
+    ta.id = 'wiz-invite';
+    ta.rows = 4;
+    ta.spellcheck = false;
+    ta.placeholder = 'paste the invite here';
+    ta.value = draft.invite ?? '';
+    ta.addEventListener('input', () => { draft.invite = ta.value; });
+    const l = el('label', 'field big');
+    l.append(el('span', '', 'the invite'), ta);
+    const join = (whose) => () => joinInvite(whose);
+    const b = [btn(wizPairing ? 'joining…' : 'join: it is my computer', 'primary big', join('mine')), btn('join: it is a friend\'s', 'pill big', join('friend'))];
+    for (const x of b) x.disabled = wizPairing;
+    return [q('paste the invite from the computer far away'),
+      steps(['on that computer: kula → devices → share this computer → make this computer an anchor.', 'press invite a computer, and send yourself the invite: it works once, for 10 minutes.']),
+      l,
+      para('joining starts sharing this computer too, and that computer may then use it. only join one whose owner you trust; forget it in devices to stop.', 'hint'),
+      ...(W.error ? [errLine(W.error)] : []), row(...b)];
+  },
+
+  plan: () => {
+    const p = W.plan ?? planFor(W.model);
+    const name = S.models.find((m) => m.id === W.model)?.name ?? 'the model';
+    const out = [q(p.mode ? 'this is how it will run' : 'it cannot run like this'), para(name, 'wiz-name')];
+    if (p.mode) {
+      const rows = whereRowsNow();
+      const who = el('ul', 'plan-who');
+      if (p.mode === 'phone') p.picked.forEach((id) => who.appendChild(el('li', '', rows.find((r) => r.id === id)?.name ?? id)));
+      else for (const id of p.picked) who.appendChild(el('li', '', id === 'here' ? 'this computer' : rows.find((r) => r.id === id)?.name ?? id));
+      who.setAttribute('aria-label', 'the devices it uses');
+      out.push(who);
+    }
+    out.push(para(p.why));
+    if (wizPickChecking) out.push(waiting('checking which devices answer…'));
+    out.push(p.mode ? row(btn('load it', 'primary big', () => go({ type: 'go' })), btn('change how it runs', 'pill big', () => go({ type: 'change' })))
+      : row(btn('pick another model', 'primary big', () => go({ type: 'back' })), btn('change how it runs', 'pill big', () => go({ type: 'change' }))));
+    return out;
+  },
+
   load: () => {
     const st = S.status;
     const name = S.models.find((m) => m.id === W.model)?.name ?? st?.loading?.model ?? 'the model';
@@ -3649,14 +3763,38 @@ function pickRowsNow() {
   return wiz.pickRows({ mode: W.mode, peers: S.peers, model, llama: !!S.status?.llama, freeMb: S.lineup?.hereFreeMb ?? null });
 }
 function pickRow(mode, model, r) {
-  const on = wizPick.includes(r.id);
+  return deviceRow(r, { mode, model, on: wizPick.includes(r.id), toggle: () => { wizPick = wiz.toggle(mode, wizPick, r); wizPickTouched = true; renderWiz(true); } });
+}
+// joining far away's anchor from the invite pasted in the walk; the device comes back ticked
+async function joinInvite(whose) {
+  const text = (draft.invite ?? '').trim();
+  if (wizPairing) return;
+  if (!text) { $('wiz-invite')?.focus(); return; }
+  const run = wizRun;
+  wizPairing = true;
+  W = { ...W, error: null };
+  renderWiz(true);
+  try {
+    const peer = await postJson('peers/add', { text, ...(isAnchorInvite(text) ? { whose } : {}) });
+    wizPairing = false;
+    if (run !== wizRun) return;
+    draft.invite = '';
+    await refreshPeers(true);
+    if (peer.anchor) followShare();
+    go({ type: 'joined', peerId: peer.id });
+  } catch (e) {
+    wizPairing = false;
+    if (run === wizRun) { W = { ...W, error: /^peer must be/.test(e.message) ? 'that is not an invite: copy the whole text the other computer shows, and paste it here.' : e.message }; renderWiz(true); }
+  }
+}
+function deviceRow(r, { mode = 'split', model = null, on, toggle }) {
   const l = el('label', `pick${on ? ' on' : ''}${r.fixed ? ' fixed' : ''}${r.blocked || (r.local && r.state !== 'ready') ? ' off' : ''}`);
   const c = el('input');
   c.type = mode === 'phone' ? 'radio' : 'checkbox';
   if (mode === 'phone') c.name = 'wiz-pick-one';
   c.checked = on;
   c.disabled = !!(r.fixed || r.blocked);
-  c.addEventListener('change', () => { wizPick = wiz.toggle(mode, wizPick, r); wizPickTouched = true; renderWiz(true); });
+  c.addEventListener('change', toggle);
   const tags = el('span', 'tags');
   for (const v of r.via) tags.appendChild(el('small', `via${v === 'cable' ? ' cable' : ''}`, v));
   tags.appendChild(el('small', `state ${r.state}`, r.fixed ? 'always' : r.local && r.state !== 'ready' ? 'cannot join' : STATE_TAG[r.state] ?? r.state));
@@ -3666,7 +3804,7 @@ function pickRow(mode, model, r) {
   if (r.ram) sub.push(`${(r.ram / 1024).toFixed(1)} GB free`);
   else if (!r.local) sub.push('free memory not told yet');
   if (r.holds) sub.push(`has ${r.holds} loaded`);
-  const fit = wiz.fitOf(mode, model, r);
+  const fit = model ? wiz.fitOf(mode, model, r) : null;
   const s = el('span', 'sub');
   s.append(sub.join(' · '));
   if (fit) { s.append(sub.length ? ' · ' : ''); s.appendChild(el('span', `fitw ${fit[0]}`, fit[0] === 'yes' ? 'the model fits' : fit[0] === 'tight' ? 'the model fits, tight' : 'the model is too big for it')); }
@@ -3681,6 +3819,7 @@ function wizSignature() {
     W.step === 'wifi-list' ? found : null,
     W.step === 'connected' ? S.peers.find((x) => x.id === W.peerId)?.name : null,
     W.step === 'pick' ? [wizPick, wizPickChecking] : null,
+    inWhere() ? [W.where, W.range, W.ticked, W.plan, wizPickChecking, S.peers.map((x) => [x.id, x.name, x.reach?.ok, x.ram ? GBS(x.ram) : null, x.via, x.reachedBy]), S.status?.loaded?.model?.id] : null,
     W.step === 'model' || W.step === 'mode' || W.step === 'pick' ? [S.models.length, S.peers.map((x) => [x.id, x.reach?.ok, x.holds, x.ram]), settings.model, W.model, W.modeFirst, W.mode, S.status?.loaded?.model?.id, !!S.status?.llama, !!S.lineup, pickAt] : null]);
 }
 
@@ -3696,11 +3835,11 @@ function renderWiz(force = false) {
   wizSig = sig;
   body.replaceChildren(...(VIEWS[W.step] ?? VIEWS.how)());
   // the dots: where this question sits
-  const first = W.chat ? 3 : 0; // start a chat: model · mode · devices · load
+  const first = W.chat ? 3 : 0; // my models: model · mode · devices · load
   // how it runs first (19.11.2026): the mode is the first dot, the model the second
   const swap = { model: 'mode', mode: 'model' };
-  const stage = Math.max(0, wiz.stageOf(W.modeFirst && swap[W.step] ? swap[W.step] : W.step) - first);
-  const names = wiz.STAGES.slice(first);
+  const names = inWhere() ? wiz.whereDots(W) : wiz.STAGES.slice(first);
+  const stage = inWhere() ? Math.max(0, names.indexOf(wiz.WHERE_STAGES[wiz.whereStageOf(W.step)])) : Math.max(0, wiz.stageOf(W.modeFirst && swap[W.step] ? swap[W.step] : W.step) - first);
   const dots = $('wiz-dots');
   dots.replaceChildren(...names.map((name, i) => { const li = el('li', i < stage ? 'past' : i === stage ? 'now' : ''); if (i === stage) li.setAttribute('aria-current', 'step'); return li; }));
   dots.setAttribute('aria-label', `step ${stage + 1} of ${names.length}`);
@@ -3821,6 +3960,7 @@ async function wizLoad(run) {
     return;
   }
   const mode = W.mode ?? settings.mode;
+  if (inWhere() && W.mode) { settings.mode = W.mode; saveSettings(); }
   // exactly the ticked devices (the devices step); without one, the old guess
   const picked = wiz.PICK_MODES.has(mode) && W.picked?.length ? W.picked : null;
   const body = { model: W.model ?? settings.model, mode, ctx: settings.ctx, ...(picked ? wiz.pickBody(mode, picked) : { peers: wiz.loadPeers(mode, phoneNow(), S.peers) }) };
@@ -3868,12 +4008,14 @@ async function openConnect(auto, vision, kind) {
   try { peers = S.peers = await getJson('peers'); } catch {}
   // start a chat (6.11.2026): devices are added in the devices bubble, so this sheet begins at
   // the model (or the load running); the cable and wi-fi steps are reached from "add a device"
-  // how it runs first (19.11.2026): start a chat and a coding model ask the mode, then show the
-  // models with what fits that way; my models and a photo's model keep the model first
-  const modeFirst = pickKind === 'chat' || pickKind === 'code';
-  const first = modeFirst ? 'mode' : 'model';
+  // start a chat and a coding model ask where, with whom, then the model, and pick how it runs
+  // (docs/BAGLANTI.md, 24.11.2026); my models and a photo's model begin at the model
+  const where = pickKind === 'chat' || pickKind === 'code';
+  const first = where ? 'where' : 'model';
   let start = S.status?.loading && pickKind !== 'mine' ? 'load' : first;
-  W = { ...W, chat: true, vision, modeFirst };
+  W = where ? wiz.startWhere({ kind: pickKind, status: S.status }) : { ...W, chat: true, vision };
+  wizPickChecking = false;
+  wizPickTouched = false;
   $('connect-title').textContent = vision ? 'a model that sees photos' : pickKind === 'code' ? 'a coding model' : pickKind === 'mine' ? 'my models' : 'start a chat';
   const d = $('connect');
   const show = (step) => {
@@ -3883,7 +4025,11 @@ async function openConnect(auto, vision, kind) {
     if (!d.open) d.showModal();
     renderWiz(true);
   };
-  if (start !== 'load' && peers.length) {
+  if (where && start !== 'load') {
+    // nothing to wait for at the first question: who answers is looked at meanwhile
+    if (!S.lineup) getJson('lineup').then((l) => { S.lineup = l; }).catch(() => {});
+    if (peers.length) postJson('peers/probe').then((list) => { S.peers = list; if (run === wizRun) renderWiz(); }).catch(() => {});
+  } else if (start !== 'load' && peers.length) {
     // paired before: is a phone there? (the probe also says which model it has loaded)
     show('checking');
     try { peers = S.peers = await postJson('peers/probe'); wizModelsProbed = Date.now(); } catch {}

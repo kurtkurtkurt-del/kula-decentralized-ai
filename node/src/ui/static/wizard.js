@@ -106,7 +106,7 @@ export function next(w, ev) {
 }
 
 function nextOld(w, ev) {
-  const to =(step, more = {}) => ({ ...w, error: null, ...more, step });
+  const to = (step, more = {}) => ({ ...w, error: null, ...more, step });
   switch (ev.type) {
     case 'back': { const b = back(w); return b ? to(b) : w; }
     // one more device (6.11.2026): back to the first question; a phone already used on a cable is skipped
@@ -240,8 +240,14 @@ const BUSY = /busy|in use|another computer|already serving/i;
 // How one peer row is reached: its routes when the row carries them (one row per device with
 // both a cable and a wi-fi route), else what the row itself is.
 function routesOf(p) {
-  if (Array.isArray(p.routes) && p.routes.length) return p.routes.map((r) => ({ via: r.via === 'cable' ? 'cable' : r.via === 'relay' ? 'relay' : 'wi-fi', reach: r.reach ?? null, id: r.id ?? p.id }));
-  return [{ via: p.cable ? 'cable' : p.far ? 'relay' : 'wi-fi', reach: p.reach ?? null, id: p.id }];
+  // a road that is no cable and no relay: this wi-fi, the internet, or an anchor (engine.ts PeerRow)
+  const net = p.via === 'anchor' ? 'anchor' : p.reachedBy === 'ipv6' || p.reachedBy === 'mapped' ? 'internet' : 'wi-fi';
+  if (Array.isArray(p.routes) && p.routes.some((r) => r && typeof r === 'object')) return p.routes.filter((r) => r && typeof r === 'object').map((r) => ({ via: r.via === 'cable' ? 'cable' : r.via === 'relay' ? 'relay' : net, reach: r.reach ?? null, id: r.id ?? p.id }));
+  // what the server sends: routes are the ids of the device's records, ways each way it is reached
+  const w = p.ways ?? {};
+  const ways = [['cable', w.cable], ['wifi', w.wifi], ['relay', w.relay]].filter(([, x]) => x);
+  if (ways.length) return ways.map(([k, x]) => ({ via: k === 'cable' ? 'cable' : k === 'relay' ? 'relay' : net, reach: typeof x.ok === 'boolean' ? { ok: x.ok, ms: x.ms ?? undefined, reason: x.reason ?? undefined } : null, id: x.id ?? p.id }));
+  return [{ via: p.cable ? 'cable' : p.far ? 'relay' : net, reach: p.reach ?? null, id: p.id }];
 }
 
 // A probe's error in plain words.
@@ -286,13 +292,14 @@ export function deviceEntries(peers = []) {
     const state = routes.some((r) => r.reach?.ok) ? 'ready' : states.includes('busy') ? 'busy' : states.includes('off') ? 'off' : 'unknown';
     return {
       id: best.id,                                    // what the load sends
-      ids: [...new Set([...g.rows.map((r) => r.id), ...routes.map((r) => r.id)])],
+      ids: [...new Set([...g.rows.map((r) => r.id), ...routes.map((r) => r.id), ...g.rows.flatMap((r) => (r.routes ?? []).filter((x) => typeof x === 'string'))])],
       name: (g.rows.find((r) => r.cable) ?? head).name,
       local: false,
       state,
       reason: state === 'ready' ? null : reasonWords(routes.map((r) => r.reach?.reason).find(Boolean) ?? null),
       via: [...new Set(routes.map((r) => r.via))],
       far: routes.every((r) => r.via === 'relay'),
+      away: routes.every((r) => r.via === 'relay' || r.via === 'internet' || r.via === 'anchor'),   // not on this wi-fi or a cable
       ram,
       ms: ms.length ? Math.min(...ms) : null,
       holds: g.rows.map((r) => r.holds).find(Boolean) ?? null,
@@ -441,6 +448,8 @@ const WHERE_STAGE_OF = {
   model: 2, plan: 3, mode: 3, pick: 3, load: 4, done: 4,
 };
 export const whereStageOf = (step) => WHERE_STAGE_OF[step] ?? 0;
+// the dots of a walk: this computer alone has no devices and no plan to show
+export const whereDots = (w) => (w?.where === 'here' ? WHERE_STAGES.filter((s) => s !== 'devices' && s !== 'plan') : WHERE_STAGES);
 
 // A new start-a-chat walk (`kind`: chat or code). A load running: its progress.
 export function startWhere({ kind = 'chat', status = null } = {}) {
@@ -448,10 +457,11 @@ export function startWhere({ kind = 'chat', status = null } = {}) {
 }
 
 // The devices step's rows: every device trusted once (each physical device once), the ones that
-// answer now first (A3).
-export function whereRows(peers = []) {
+// answer now first (A3). range 'local': only those on this wi-fi or a cable. In these rows `far` is
+// any road off this network; `relay` one that carries words only, never a part of a split.
+export function whereRows(peers = [], range = null) {
   const rank = { ready: 0, busy: 1, unknown: 2, off: 3 };
-  return deviceEntries(Array.isArray(peers) ? peers : []).sort((a, b) => (rank[a.state] ?? 3) - (rank[b.state] ?? 3));
+  return deviceEntries(Array.isArray(peers) ? peers : []).map(({ away, ...e }) => ({ ...e, far: away, relay: e.far })).filter((e) => range !== 'local' || !e.far).sort((a, b) => (rank[a.state] ?? 3) - (rank[b.state] ?? 3));
 }
 
 // Which come ticked: every trusted device that answers now (A3). The person may untick any.
@@ -506,8 +516,8 @@ export function choose({ model = null, rows = [], here = null } = {}) {
   }
   if (!hereOk) return { mode: null, picked: [], why: `${hereWords}, and no ticked device that answers can hold ${name} (about ${gbs(need)}) whole, so it cannot run: set up this computer, add a device or pick a smaller model.` };
   // split: this computer plus the fewest devices that cover it, the nearby ones before the far ones
-  const lan = ready.filter((r) => !r.far).sort((a, b) => share(b) - share(a));
-  const far = ready.filter((r) => r.far).sort((a, b) => share(b) - share(a));
+  const lan = ready.filter((r) => !r.far && !r.relay).sort((a, b) => share(b) - share(a));
+  const far = ready.filter((r) => r.far && !r.relay).sort((a, b) => share(b) - share(a));
   const used = [];
   let sum = hereShare;
   for (const r of [...lan, ...far]) { if (sum >= need) break; used.push(r); sum += share(r); }
