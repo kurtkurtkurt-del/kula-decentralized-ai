@@ -12,7 +12,7 @@ import { home } from '../paths.js';
 import { checkPhotos, cleanSeen, CHAT_PHOTOS_MAX_CHARS, type Seen } from './vision.js';
 
 // photos: how the newest message's photos were answered (seen by the model, or read by a vision model first)
-export interface ChatMeta { tokens?: number; tps?: number; firstMs?: number; ms?: number; device?: string; stopped?: boolean; error?: string; photos?: { how: 'direct' | 'describe'; by: string; n: number; tight?: boolean } }
+export interface ChatMeta { tokens?: number; tps?: number; firstMs?: number; ms?: number; device?: string; stopped?: boolean; looped?: boolean; circled?: boolean; error?: string; photos?: { how: 'direct' | 'describe'; by: string; n: number; tight?: boolean } }
 // skill: a system note the person picked in the chat (a snapshot of the skill); `off` turns it off
 export interface ChatSkill { id: string; name: string; about?: string; off?: true }
 export interface ChatMessage { role: 'system' | 'user' | 'assistant'; content: string; meta?: ChatMeta; photos?: string[]; seen?: Seen; skill?: ChatSkill }
@@ -93,7 +93,7 @@ export function clean(id: string, body: any, prev: Conversation | null): Convers
       const p = x.photos;
       const photos = p && typeof p === 'object' && (p.how === 'direct' || p.how === 'describe') && typeof p.by === 'string'
         ? { how: p.how as 'direct' | 'describe', by: p.by.slice(0, 80), n: Math.max(1, Math.min(3, Math.round(Number(p.n) || 1))), ...(p.tight === true ? { tight: true } : {}) } : undefined;
-      const meta: ChatMeta = { tokens: num(x.tokens), tps: num(x.tps), firstMs: num(x.firstMs), ms: num(x.ms), device: typeof x.device === 'string' ? x.device.slice(0, 80) : undefined, stopped: x.stopped === true ? true : undefined, error: typeof x.error === 'string' ? x.error.slice(0, 500) : undefined, photos };
+      const meta: ChatMeta = { tokens: num(x.tokens), tps: num(x.tps), firstMs: num(x.firstMs), ms: num(x.ms), device: typeof x.device === 'string' ? x.device.slice(0, 80) : undefined, stopped: x.stopped === true ? true : undefined, looped: x.looped === true ? true : undefined, circled: x.circled === true ? true : undefined, error: typeof x.error === 'string' ? x.error.slice(0, 500) : undefined, photos };
       for (const k of Object.keys(meta) as (keyof ChatMeta)[]) if (meta[k] === undefined) delete meta[k];
       if (Object.keys(meta).length) out.meta = meta;
     }

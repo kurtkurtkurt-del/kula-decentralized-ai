@@ -42,6 +42,8 @@ import { modelUrl, type UiModel } from './catalog.js';
 import { readHeads, writeHeads, startOf, nextHead } from './trust-heads.js';
 import { FULL_CATALOG, lineupView, type LineupView } from './lineup.js';
 import { Usage, type Use } from './usage.js';
+import { loopGuard } from './loop.js';
+import { circleGuard, type CircleGuard, type CircleState } from './ruminate.js';
 import { routePhotos, describePrompt, seenNote, partsOf, checkPhotos, DESCRIBE_CTX, DESCRIBE_TOKENS, type PhotoNote } from './vision.js';
 import { groupPeers, groupOf, bestRoute, viaOf, hostQr, newHostPin, HOST_PIN_TTL_MS, type Via, type RouteState } from './devices.js';
 
@@ -267,7 +269,7 @@ export interface Part { id: string; name: string; local: boolean; mb: number; la
 export interface Loaded { mode: Mode; model: { id: string; name: string; file: string; size: number }; ctx: number; devices: DeviceRow[]; since: number; parts?: Part[]; sees?: boolean }
 export interface Status {
   loaded: Loaded | null;
-  loading: { mode: Mode; model: string; since: number; line: string } | null;
+  loading: { mode: Mode; model: string; id?: string; since: number; line: string; frac?: number | null } | null;
   chatting: number;
   plan: string[];                              // why the model sits where it sits, in plain words
   decisions: { at: number; text: string }[];   // the last things that happened, newest last
@@ -409,6 +411,12 @@ export class Engine {
   private chats = new Set<AbortController>();
   // photos sent in chats since start, and those nothing here could see (god's eye's models branch)
   private photoCount: { n: number; unseen: number; at: number | null } = { n: 0, unseen: 0, at: null };
+  // answers stopped because the model wrote the same block over and over (loop.ts), since kula-node
+  // started: the brain's models branch reads it (a count and the model, never the text)
+  private loopCount: { n: number; at: number | null; model: string | null } = { n: 0, at: null, model: null };
+  // the answers being written now (ruminate.ts, 19.11.2026): when each started, its model, who asked,
+  // its thinking's circle guard, and whether the brain's card stopped it (halted)
+  private live = new Map<AbortController, { since: number; model: string; use: Use; guard: CircleGuard; halted: boolean }>();
   private extraClose: (() => Promise<void>)[] = [];
   private ident: GateIdentity | null;
   private adbTool: Adb | null = null;
@@ -1676,6 +1684,24 @@ export class Engine {
     return rows;
   }
 
+  // my models (19.11.2026): delete a downloaded model's file(s) from this computer; not the one
+  // loaded or loading. Returns the files removed.
+  deleteModel(id: string): string[] {
+    const row = this.models().find((m) => m.id === id);
+    if (!row || !row.here) throw new Error('that model is not on this computer');
+    if (this.loaded?.model.id === id) throw new Error('that model is loaded: unload it first');
+    if (this.loading?.id === id) throw new Error('that model is loading: stop it first');
+    const cat = this.catalog.find((m) => m.id === id);
+    const files = [row.file, ...(cat?.mmproj ? [cat.mmproj.file] : [])];
+    const gone: string[] = [];
+    for (const f of files) {
+      let at: string | null;
+      while ((at = this.findLocal(f))) { fs.rmSync(at, { force: true }); gone.push(at); }
+    }
+    if (gone.length) this.note(`deleted ${gone.map((g) => path.basename(g)).join(', ')} from this computer`);
+    return gone;
+  }
+
   // ---- status
 
   // the address book's moves since the last look, one note each (nothing else of it on the page)
@@ -1807,8 +1833,16 @@ export class Engine {
     const ac = new AbortController();
     this.loadAbort = ac;
     const modelName = cat?.name ?? localOnly!.name;
-    this.loading = { mode, model: modelName, since: Date.now(), line: 'starting' };
-    const say = (e: LoadEvent) => { if ('line' in e && this.loading) this.loading.line = `${e.device ? `${e.device}: ` : ''}${e.line}`; emit(e); };
+    this.loading = { mode, model: modelName, id: cat?.id ?? `local:${localOnly!.name}`, since: Date.now(), line: 'starting', frac: null };
+    const say = (e: LoadEvent) => {
+      if ('line' in e && this.loading) {
+        this.loading.line = `${e.device ? `${e.device}: ` : ''}${e.line}`;
+        const g = e as { phase?: string; got?: number; total?: number };
+        // my models (19.11.2026): how far the download is, so the list can show it
+        this.loading.frac = g.phase === 'running' && g.total ? Math.min(1, (g.got ?? 0) / g.total) : null;
+      }
+      emit(e);
+    };
     const plan: string[] = [];
     try {
       await this.unload(true);
@@ -1978,7 +2012,9 @@ export class Engine {
   // `photos`: the newest user message's photos (data urls, ui/vision.ts), answered the way
   // routePhotos says; `onReading` is told before a vision model reads them. The reply carries
   // how they were answered (`photos`), with the reading for the page to keep.
-  async chat(messages: Message[], onToken: (t: string) => void, o: { retried?: boolean; maxTokens?: number; temperature?: number; signal?: AbortSignal; use?: Use; photos?: string[]; onReading?: (r: { by: string; n: number; tight: boolean }) => void } = {}): Promise<Reply & { stopped?: boolean; photos?: PhotoNote }> {
+  // `onCircle` (ruminate.ts): told when the thinking starts going in circles, and at each check
+  // after that while it still thinks; numbers only. The reply says `circled` when it did.
+  async chat(messages: Message[], onToken: (t: string) => void, o: { retried?: boolean; maxTokens?: number; temperature?: number; signal?: AbortSignal; use?: Use; photos?: string[]; onReading?: (r: { by: string; n: number; tight: boolean }) => void; onCircle?: (r: CircleState) => void } = {}): Promise<Reply & { stopped?: boolean; looped?: boolean; circled?: boolean; photos?: PhotoNote }> {
     if (!this.cluster || !this.loaded) throw new Error('no model loaded: open connect and load one');
     const loaded = this.loaded;
     const photos = checkPhotos(o.photos);
@@ -1995,6 +2031,14 @@ export class Engine {
     const t0 = Date.now();
     let pieces = 0, first = 0;
     let shown = '';   // what reached the page, to go on from if a split loses a device mid-answer
+    // a model stuck writing the same lines is stopped here, whatever device runs it (loop.ts)
+    const guard = loopGuard();
+    let looped = false;
+    // thinking in circles without exact repeats is only told (ruminate.ts); the brain's card may stop it
+    const circle = circleGuard();
+    const me = { since: t0, model: loaded.model.id, use: o.use ?? 'chat', guard: circle, halted: false };
+    this.live.set(ac, me);
+    const circled = () => (circle.circled() ? { circled: true as const } : {});
     const count = { model: loaded.model.name, mode: loaded.mode, use: o.use ?? 'chat', promptChars: messages.reduce((a, m) => a + String(m.content ?? '').length, 0) };
     try {
       let wire: WireMessage[] = messages;
@@ -2012,7 +2056,17 @@ export class Engine {
         count.promptChars += text.length;
         note = { how: 'describe', by: seen.by, n: seen.n, text: seen.text, ...(seen.tight ? { tight: true } : {}) };
       }
-      const r = await this.cluster.chat(wire, (t) => { if (!first) first = Date.now() - t0; pieces++; shown += t; onToken(t); }, { maxTokens: o.maxTokens, temperature: o.temperature, signal: ac.signal });
+      const r0 = await this.cluster.chat(wire, (t) => {
+        if (looped || me.halted) return;
+        if (!first) first = Date.now() - t0; pieces++; shown += t; onToken(t);
+        if (circle.push(t) && o.onCircle) { try { o.onCircle(circle.state()); } catch {} }
+        if (guard.push(t)) { looped = true; ac.abort(); }
+      }, { maxTokens: o.maxTokens, temperature: o.temperature, signal: ac.signal });
+      const r = looped ? { ...r0, stopped: true, looped: true } : me.halted ? { ...r0, stopped: true, ...circled() } : { ...r0, ...circled() };
+      if (looped) {
+        this.loopCount = { n: this.loopCount.n + 1, at: Date.now(), model: loaded.model.id };
+        this.note(`${loaded.model.name} kept writing the same ${guard.tripped()} characters over and over: stopped that answer`);
+      }
       this.note(`${r.device}: ${r.tokens} tokens, ${r.tps} tok/s, first after ${r.firstMs} ms${r.stopped ? ' (stopped)' : ''}`);
       this.learnFrom(loaded, r);
       this.usage.record({ ...count, device: r.device, promptTokens: r.promptTokens, completion: r.tokens || pieces, ms: r.ms, firstMs: r.firstMs, stopped: r.stopped === true });
@@ -2021,11 +2075,22 @@ export class Engine {
       const dev = this.cluster?.devices.find((d) => d.busy)?.name ?? this.cluster?.devices[0]?.name ?? 'unknown device';
       if (ac.signal.aborted && pieces) this.usage.record({ ...count, device: dev, completion: pieces, ms: Date.now() - t0, firstMs: first, stopped: true });
       else this.usage.record({ ...count, device: dev, completion: 0, ms: 0, firstMs: 0, failed: true });
+      // the guard stopped it and the device answered the stop with an error: still the answer so far
+      if (looped) {
+        this.loopCount = { n: this.loopCount.n + 1, at: Date.now(), model: loaded.model.id };
+        this.note(`${loaded.model.name} kept writing the same ${guard.tripped()} characters over and over: stopped that answer`);
+        return { text: shown, tokens: pieces, ms: Date.now() - t0, firstMs: first, tps: 0, device: dev, stopped: true, looped: true };
+      }
+      // the brain's card stopped it (stopAnswer): the answer so far, as a stop, never an error
+      if (me.halted) return { text: shown, tokens: pieces, ms: Date.now() - t0, firstMs: first, tps: 0, device: dev, stopped: true, ...circled() };
       // a split whose device went away (asleep, wi-fi gone, kula closed there): load again
       // without it and, when nothing of the answer was shown yet, answer again
       if (!ac.signal.aborted && loaded.mode === 'split' && !o.retried) {
         const gone = await this.recoverSplit(loaded).catch(() => null);
         if (gone) {
+          // this attempt is over: the nested answer below is the one thinking now (answering) and
+          // the one the brain's card stops (stopAnswer), never this frozen one
+          this.live.delete(ac);
           if (!pieces) return this.chat(messages, onToken, { ...o, retried: true });
           // part of the answer is on the page: the model goes on from there (llama.cpp continues a
           // trailing assistant message, prefill_assistant), the new tokens joining the same answer
@@ -2033,15 +2098,44 @@ export class Engine {
           // llama.cpp b11157 streams the prefill once more before going on: that part is skipped
           const skip = prefixSkipper(shown, onToken);
           const more = await this.chat([...messages, { role: 'assistant', content: shown }], skip.push, { ...o, retried: true, photos: undefined });
-          const tail = more.text.startsWith(shown) ? more.text.slice(shown.length) : more.text;
+          // stopped while the prefill was still being streamed again: nothing new came yet
+          const tail = more.text.startsWith(shown) ? more.text.slice(shown.length) : shown.startsWith(more.text) ? '' : more.text;
           return { ...more, text: shown + tail, tokens: pieces + skip.passed() };
         }
       }
       throw e;
     } finally {
       this.chats.delete(ac);
+      this.live.delete(ac);
       o.signal?.removeEventListener('abort', relay);
     }
+  }
+
+  /** the earliest answer the page asked for (use 'chat') that is thinking now, in numbers only
+   *  (ruminate.ts): when it started, its model id, its thinking's words, ms and reuse share, and
+   *  whether it goes in circles; null when none is thinking */
+  answering(): { since: number; model: string; thinkWords: number; thinkMs: number; reuse: number; circling: boolean } | null {
+    let best: { since: number; model: string; guard: CircleGuard } | null = null;
+    for (const x of this.live.values()) {
+      if (x.use !== 'chat' || x.halted || !x.guard.state().thinking) continue;
+      if (!best || x.since < best.since) best = x;
+    }
+    if (!best) return null;
+    const st = best.guard.state();
+    return { since: best.since, model: best.model, thinkWords: st.words, thinkMs: st.ms, reuse: st.reuse, circling: st.circling };
+  }
+
+  /** the brain's stop card: stops the page's answer that started at `since`, and only that one;
+   *  false when no such answer is being written now */
+  stopAnswer(since: number): boolean {
+    for (const [ac, x] of this.live) {
+      if (x.use !== 'chat' || x.since !== since || x.halted) continue;
+      x.halted = true;
+      ac.abort();
+      this.note(`stopped an answer of ${this.loaded?.model.name ?? 'the model'} from the brain's card`);
+      return true;
+    }
+    return false;
   }
 
   // what this answer teaches about speed (learn.ts): in a split the split's tok/s; one device
@@ -2095,6 +2189,7 @@ export class Engine {
 
   /** how many photos came in chats since start, how many nothing here could see, and when the last came */
   photos(): { n: number; unseen: number; at: number | null } { return { ...this.photoCount }; }
+  loops(): { n: number; at: number | null; model: string | null } { return { ...this.loopCount }; }
 
   private settingsPath(): string { return this.opts.settingsFile ?? path.join(home(), 'ui-settings.json'); }
   private readSettings(): { visionModel?: string } {

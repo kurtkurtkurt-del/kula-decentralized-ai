@@ -406,7 +406,7 @@ async function chatModelAct(act) {
   if (act === 'pick-mode') {
     await openConnect(false, false, 'chat');
     // the sheet starts at the model: this chat's, so it lands on "how it runs"
-    if (W.step === 'model' && S.models.some((m) => m.id === ran.model)) { settings.model = ran.model; saveSettings(); go({ type: 'model', id: ran.model }); }
+    if ((W.step === 'model' || W.step === 'mode') && S.models.some((m) => m.id === ran.model)) { settings.model = ran.model; saveSettings(); go({ type: 'model', id: ran.model }); }
     return;
   }
   if (act === 'devices') return openDevices();
@@ -683,6 +683,23 @@ function botEl(m, i) {
 let thinkMemo = { src: null, html: '' };
 function thinkHtml(t) { if (thinkMemo.src !== t) thinkMemo = { src: t, html: renderMarkdown(t) }; return thinkMemo.html; }
 
+// thinking in circles (ruminate.ts, 19.11.2026): a line under the thinking box, outside it so it
+// shows with the box closed, only while it thinks; numbers only, and a stop
+function rumLine(wrap, after) {
+  const r = S.streaming?.rum;
+  let div = wrap.querySelector(':scope > div.rum');
+  if (!r) { div?.remove(); return; }
+  const text = `going in circles: ${r.words} words of thinking, about ${Math.round(r.reuse * 100)}% repeats what it already thought. it may still answer.`;
+  if (div && div.dataset.t === text) return;
+  if (!div) { div = el('div', 'rum'); after.after(div); }
+  div.dataset.t = text;
+  const stop = el('button', 'link', 'stop');
+  stop.type = 'button';
+  stop.title = 'stop this answer; what it wrote stays';
+  stop.addEventListener('click', () => S.streaming?.ac.abort());
+  div.replaceChildren(el('span', '', text), stop);
+}
+
 function fillBot(wrap, m, i) {
   const live = S.streaming?.index === i;
   const { think, answer, thinking } = splitThink(m.content);
@@ -694,9 +711,9 @@ function fillBot(wrap, m, i) {
   // stutter and jump. It follows the end only while the reader is at the end
   if (live && thinking && oldThink && oldThink.classList.contains('live')) {
     const body = oldThink.querySelector('.think-body');
-    const atEnd = body.scrollHeight - body.scrollTop - body.clientHeight < 40;
     body.textContent = think;
-    if (atEnd) body.scrollTop = body.scrollHeight;
+    if (!S.streaming.thinkFree) body.scrollTop = body.scrollHeight;
+    rumLine(wrap, oldThink);
     return;
   }
   wrap.replaceChildren();
@@ -712,7 +729,13 @@ function fillBot(wrap, m, i) {
     if (live && thinking) body.textContent = think; else body.innerHTML = thinkHtml(think);
     d.append(sum, body);
     wrap.appendChild(d);
-    if (live && thinking) requestAnimationFrame(() => { body.scrollTop = body.scrollHeight; });
+    if (live && thinking) {
+      // the box follows the end until the reader scrolls up in it (19.11.2026), and again once
+      // they scroll back down to its end
+      follow(body, (free) => { if (S.streaming) S.streaming.thinkFree = free; }, 40);
+      if (!S.streaming.thinkFree) requestAnimationFrame(() => { body.scrollTop = body.scrollHeight; });
+      rumLine(wrap, d);
+    }
   }
   const ans = el('div', 'answer');
   if (answer) ans.innerHTML = renderMarkdown(answer); // renderMarkdown escapes every character of model text
@@ -752,7 +775,11 @@ function fillBot(wrap, m, i) {
     if (x.device) parts.push(x.device);
     // photos (10.11.2026): seen by the model itself, or read by a vision model on this computer first
     if (x.photos) parts.push(`${x.photos.n === 1 ? 'photo' : `${x.photos.n} photos`} ${x.photos.how === 'direct' ? 'seen' : 'read'} by ${x.photos.by}${x.photos.tight ? ' (memory was tight)' : ''}`);
-    if (x.stopped) parts.push('stopped');
+    // loop.ts (19.11.2026): kula stopped a model that kept writing the same lines
+    if (x.looped) parts.push('stopped: it kept writing the same lines over and over');
+    else if (x.stopped) parts.push('stopped');
+    // ruminate.ts (19.11.2026): its thinking went in circles (told, never stopped by kula itself)
+    if (x.circled) parts.push('went in circles while thinking');
     if (x.cut) parts.push('cut at the length limit');
     parts.forEach((p, k) => { if (k) meta.appendChild(el('span', 'sep', '·')); meta.appendChild(el('span', '', p)); });
     const tools = el('div', 'tools');
@@ -779,8 +806,28 @@ function paintLive() {
   });
 }
 
+// Following the end while an answer streams (19.11.2026). Reading the distance to the end on each
+// scroll was not enough: a smooth or momentum scroll moves a few pixels per frame, so the first
+// frames were still "near the end" and the next streamed piece pulled the reader back down; they
+// could not look up while it ran. Now a gesture upwards (wheel, touch, keys) lets go at once, and
+// only coming back to the end itself takes hold again.
+function follow(box, set, near) {
+  let upAt = 0, touchY = null;
+  const up = () => { upAt = Date.now(); set(true); };
+  // a wheel inside an inner box that can still scroll up is that box's, not this one's
+  const inner = (t) => { const b = t?.closest?.('.think-body'); return b && b !== box && box.contains(b) && b.scrollTop > 0; };
+  box.addEventListener('wheel', (e) => { if (e.deltaY < 0 && !inner(e.target)) up(); }, { passive: true });
+  box.addEventListener('touchstart', (e) => { touchY = e.touches[0]?.clientY ?? null; }, { passive: true });
+  box.addEventListener('touchmove', (e) => { const y = e.touches[0]?.clientY; if (touchY != null && y != null && y > touchY + 4 && !inner(e.target)) up(); touchY = y ?? touchY; }, { passive: true });
+  box.addEventListener('keydown', (e) => { if (['ArrowUp', 'PageUp', 'Home'].includes(e.key)) up(); });
+  box.addEventListener('scroll', () => {
+    const gap = box.scrollHeight - box.scrollTop - box.clientHeight;
+    if (Date.now() - upAt < 500) return;      // still moving up from the reader's own gesture
+    set(gap >= near);
+  }, { passive: true });
+}
 const thread = $('thread');
-thread.addEventListener('scroll', () => { S.stick = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80; });
+follow(thread, (free) => { S.stick = !free; }, 80);
 function scrollDown(force = false) { if (force || S.stick) thread.scrollTop = thread.scrollHeight; }
 
 // copy buttons inside rendered code blocks
@@ -856,9 +903,15 @@ async function answer(cont = false) {
     await postSse('chat', { messages: history, maxTokens: settings.maxTokens, temperature: settings.temperature }, (ev) => {
       if (typeof ev.reading === 'string') { m.meta = { reading: { by: ev.reading, n: ev.n, tight: !!ev.tight } }; feed('executor', `${ev.reading} reads the photo on this computer${ev.tight ? ' (memory is tight)' : ''}…`); paintLive(); }
       if (typeof ev.t === 'string') { if (!first) first = performance.now() - t0; pieces++; m.content += ev.t; paintLive(); }
+      // thinking in circles (ruminate.ts): the line under the box; the brain's card shows by its next look
+      if (ev.rum && typeof ev.rum.words === 'number' && typeof ev.rum.reuse === 'number' && S.streaming?.index === index) {
+        if (!S.streaming.rum && !isGuest()) setTimeout(refreshBrain, 6000);
+        S.streaming.rum = { words: ev.rum.words, reuse: ev.rum.reuse };
+        paintLive();
+      }
       if (ev.done) {
         const ph = ev.photos;
-        m.meta = { ...(ev.tokens >= settings.maxTokens && !ev.stopped ? { cut: true } : {}), tokens: ev.tokens, tps: ev.tps, firstMs: ev.firstMs, ms: ev.ms, device: ev.device, ...(ev.stopped ? { stopped: true } : {}), ...(ph ? { photos: { how: ph.how, by: ph.by, n: ph.n, ...(ph.tight ? { tight: true } : {}) } } : {}) };
+        m.meta = { ...(ev.tokens >= settings.maxTokens && !ev.stopped ? { cut: true } : {}), tokens: ev.tokens, tps: ev.tps, firstMs: ev.firstMs, ms: ev.ms, device: ev.device, ...(ev.stopped ? { stopped: true } : {}), ...(ev.looped ? { looped: true } : {}), ...(ev.circled ? { circled: true } : {}), ...(ph ? { photos: { how: ph.how, by: ph.by, n: ph.n, ...(ph.tight ? { tight: true } : {}) } } : {}) };
         // a vision model's reading stays with the message: later turns get it instead of the photos
         if (ph?.how === 'describe' && typeof ph.text === 'string' && asker?.role === 'user') asker.seen = { text: ph.text, by: ph.by, n: ph.n };
       }
@@ -868,11 +921,13 @@ async function answer(cont = false) {
     if (ac.signal.aborted) {
       const ms = performance.now() - t0;
       delete m.meta.reading;
-      m.meta = { ...m.meta, stopped: true, tokens: m.meta.tokens ?? pieces, firstMs: m.meta.firstMs ?? Math.round(first), device: m.meta.device ?? S.status?.loaded?.devices?.[0]?.name, tps: m.meta.tps ?? (pieces ? Math.round((pieces / Math.max(1, ms - first)) * 10000) / 10 : 0) };
+      m.meta = { ...m.meta, stopped: true, ...(S.streaming?.rum ? { circled: true } : {}), tokens: m.meta.tokens ?? pieces, firstMs: m.meta.firstMs ?? Math.round(first), device: m.meta.device ?? S.status?.loaded?.devices?.[0]?.name, tps: m.meta.tps ?? (pieces ? Math.round((pieces / Math.max(1, ms - first)) * 10000) / 10 : 0) };
     } else m.meta = { error: e.message };
   } finally {
     if (m.meta.reading) delete m.meta.reading;
     feedDone(said, m.meta.error ? `the answer failed: ${m.meta.error}` : `${m.meta.stopped ? 'stopped' : 'answered'}${m.meta.device ? ` on ${m.meta.device}` : ''}${m.meta.tokens ? ` · ${m.meta.tokens} tokens` : ''}${m.meta.tps ? ` · ${m.meta.tps} tok/s` : ''}`);
+    // it went in circles: the brain's card goes by its next look, and the badge with it
+    if (S.streaming?.rum && !isGuest()) setTimeout(refreshBrain, 6000);
     S.streaming = null;
     if (!m.meta.error) { const ran = cm.ranOf(loadedThen); if (ran) chat.ran = ran; }
     setBusy(false);
@@ -1344,6 +1399,7 @@ function openBranch(id) {
 }
 
 function renderBrain() {
+  renderBadge();
   const grid = $('bgrid');
   if (!grid) return;
   const built = BRANCHES.filter((b) => b.built).length;
@@ -1470,17 +1526,19 @@ function brainCards() {
   for (const id of [...cardAsk, ...cardErr.keys()]) if (!cards.some((c) => c.id === id)) { cardAsk.delete(id); cardErr.delete(id); }
   const bar = undoBar();
   if (!cards.length) return bar;
-  const shown = cardsOpen ? cards : cards.slice(0, 3);
+  // a card to do now (weight 3) is always shown, even past the first three (19.11.2026)
+  const shown = bmap.shownCards(cards, cardsOpen, 3);
+  const folded = bmap.shownCards(cards, false, 3).length;
   const one = (c) => {
     const b = BRANCHES.find((x) => x.id === c.branch);
     const tone = c.kind === 'warn' ? 'look' : 'know';
     return `<div class="bm-sel bc is-${tone}${c.change ? ' bc-change' : ''}" data-card="${esc(c.id)}"><div class="h"><span class="n">${b ? b.n : ''}</span><b>${esc(b ? (SHORT_MAP[b.id] ?? b.name) : c.branch)}</b>`
-      + `<span class="tag is-${tone}">${c.kind === 'warn' ? 'warning' : 'suggestion'}</span><button type="button" class="bc-x" data-dismiss="${esc(c.id)}" aria-label="hide this card" title="hide until it changes">×</button></div>`
+      + `<span class="tag is-${tone}">${c.kind === 'warn' ? 'warning' : 'suggestion'}</span>${c.weight === 3 ? '<span class="tag is-now" title="to do now">now</span>' : ''}<button type="button" class="bc-x" data-dismiss="${esc(c.id)}" aria-label="hide this card" title="hide until it changes">×</button></div>`
       + `<p class="bc-t">${esc(c.title)}</p><p class="bc-w">${esc(c.why)}</p>`
       + (c.change && c.action ? changeFoot(c) : c.action ? lookFoot(c) : '')
       + `</div>`;
   };
-  const more = cards.length > 3 ? `<button type="button" class="link bc-more" data-more>${cardsOpen ? 'show fewer' : `show all ${cards.length}`}</button>` : '';
+  const more = cards.length > folded ? `<button type="button" class="link bc-more" data-more>${cardsOpen ? 'show fewer' : `show all ${cards.length}`}</button>` : '';
   return `${bar}<section class="bcards" aria-label="the brain's suggestions"><h3 class="bfeed-h">suggestions <span class="bc-n">${cards.length}</span></h3>${shown.map(one).join('')}${more}</section>`;
 }
 // a card that only looks (probe, open): its one neutral button, as before
@@ -1528,6 +1586,7 @@ function cardSays(e) {
 function takeView(v) {
   if (!v || typeof v !== 'object') return;
   S.brain = v;
+  renderBadge();
   const fresh = (v.events ?? []).filter((e) => e.at > seenBrainAt).reverse();
   for (const e of fresh) feed(e.branch, e.text, { at: e.at });
   if (fresh.length) seenBrainAt = fresh[fresh.length - 1].at;
@@ -1652,8 +1711,28 @@ let loadLine = null;
 let answerLine = null;
 // the watcher's view of the dark branches, and what they said since the last look
 let seenBrainAt = 0;
+// the badge on the brain's icon (19.11.2026): how many cards matter most now (weight 3, the
+// eye's "do this now"), drawn while the panel is closed too; it pulses when the count goes up
+let brainAt = 0;
+let badgeWas = 0;
+function urgentCards() { return isGuest() ? [] : (S.brain?.cards ?? []).filter((c) => c.weight === 3); }
+function renderBadge() {
+  const b = $('brain-badge');
+  if (!b) return;
+  const n = urgentCards().length;
+  b.hidden = !n;
+  b.textContent = n > 9 ? '9+' : String(n);
+  const t = $('brain-toggle');
+  const words = n ? `the brain: ${n === 1 ? 'one thing' : `${n} things`} to do now` : 'the brain';
+  t.title = words;
+  t.setAttribute('aria-label', n ? words : 'the brain: devices and decisions');
+  if (n > badgeWas) { b.classList.remove('pulse'); void b.offsetWidth; b.classList.add('pulse'); }
+  badgeWas = n;
+}
 async function refreshBrain() {
   try { S.brain = await getJson('brain'); } catch { return; }
+  brainAt = Date.now();
+  renderBadge();
   const fresh = (S.brain.events ?? []).filter((e) => e.at > seenBrainAt).reverse();
   for (const e of fresh) feed(e.branch, e.text, { at: e.at });
   if (fresh.length) seenBrainAt = fresh[fresh.length - 1].at;
@@ -1663,7 +1742,7 @@ async function refreshStatus() {
   const was = S.status;
   try { S.status = await getJson('status'); } catch { return; }
   brainWatch(was, S.status);
-  if ($('app').classList.contains('brain-open') && !isGuest()) await refreshBrain();
+  if (!isGuest() && ($('app').classList.contains('brain-open') || Date.now() - brainAt > 15000)) await refreshBrain();
   whereText();
   updateEmpty();
   renderChatModel();
@@ -1827,10 +1906,21 @@ function startRename(g, who, nameEl) {
 // a way that is not the one in use: shown dim, after "also:"
 const dimIf = (dim, t) => (dim ? { t } : t);
 
+// The list is drawn again every few seconds (cable, nearby, probes). A press that started on a
+// button lost its click when the button was replaced under it before the release, and a button's
+// "measuring…" went back to "measure" (19.11.2026: measure took 3 or 4 presses). Now the list waits
+// while a press is down, and draws right after the click; a measure running is kept per device.
+let devPress = false, devPending = false;
+const measuring = new Set();
+$('dev-list')?.addEventListener('pointerdown', () => { devPress = true; });
+window.addEventListener('pointerup', () => { if (!devPress) return; devPress = false; if (devPending) setTimeout(() => { if (!devPress) renderDevices(); }, 0); });
+window.addEventListener('pointercancel', () => { devPress = false; if (devPending) renderDevices(); });
 function renderDevices() {
   const box = $('dev-list');
   if (!box) return;
   if (renaming) return; // a name is being typed: the list waits
+  if (devPress) { devPending = true; return; }
+  devPending = false;
   const groups = deviceGroups();
   $('dev-count').textContent = groups.length ? String(groups.length) : '';
   const rows = [];
@@ -1909,12 +1999,17 @@ function renderDevices() {
     // the network to any device on this lan, phone or computer (both answer GET /blob)
     const pc = g.peers.find((p) => !p.far);
     if (pc) {
-      const m = el('button', 'pill', 'measure');
+      const busy = measuring.has(pc.id);
+      const m = el('button', 'pill', busy ? 'measuring…' : 'measure');
       m.type = 'button';
+      m.disabled = busy;
       m.title = `how fast the network to ${g.name} is (a few MB through its gate)`;
       m.addEventListener('click', async () => {
+        if (measuring.has(pc.id)) return;
+        measuring.add(pc.id);
         m.disabled = true; m.textContent = 'measuring…';
         try { const r = await postJson('peers/measure', { id: pc.id }); toast(r.link?.error ? `${g.name}: ${r.link.error}` : `${g.name}: ${r.link.mbps} MB/s, ${r.link.rttMs} ms`); } catch (err) { toast(err.message); }
+        measuring.delete(pc.id);
         refreshPeers(false);
       });
       tools.appendChild(m);
@@ -2776,6 +2871,18 @@ function poolPeers() {
   return S.peers.filter((p) => p.reach?.ok && !off.has(p.id));
 }
 let poolAsked = false, poolAskedModels = false;
+// The strip is asked to draw every 5 s and on every refresh (19.11.2026): rebuilding it between a
+// press and its release lost the click, and a focused control dropped focus to the page. Now it is
+// drawn only when what it shows changed (poolSig), waits while a press is down inside it
+// (poolPress, like the devices list), and puts focus back on the same control (data-k) after.
+let poolSig = null, poolPress = false, poolPending = false, poolRefocus = null;
+const poolDrawSoon = () => { if (poolPending) setTimeout(() => { if (!poolPress) renderPool(); }, 0); };
+$('pool')?.addEventListener('pointerdown', () => { poolPress = true; });
+// any button's release ends the press (a right-click whose release went to the menu ends at the next one)
+window.addEventListener('pointerup', () => { if (!poolPress) return; poolPress = false; poolDrawSoon(); });
+window.addEventListener('pointercancel', () => { poolPress = false; poolDrawSoon(); });
+window.addEventListener('contextmenu', () => { if (!poolPress) return; poolPress = false; poolDrawSoon(); });
+document.addEventListener('focusin', () => { poolRefocus = null; });
 // the highest-scoring chat model (not a coder, not a vision one) whose size fits `capMb`
 function bestFit(capMb) {
   if (!capMb || !S.models.length || !S.lineup) return null;
@@ -2792,14 +2899,30 @@ function bestFit(capMb) {
 function renderPool() {
   const box = $('pool');
   if (!box) return;
+  if (poolPress) { poolPending = true; return; }
+  poolPending = false;
   const now = S.peers.filter((p) => p.reach?.ok);
   box.hidden = !now.length || isGuest();
-  if (box.hidden) return;
+  if (box.hidden) { poolSig = 'hidden'; return; }
+  // the best that fits them (17.11.2026): the highest score among chat models whose size fits
+  if (!S.lineup && !poolAsked) { poolAsked = true; getJson('lineup').then((l) => { S.lineup = l; renderPool(); }).catch(() => {}); }
+  if (!S.models.length && !poolAskedModels) { poolAskedModels = true; getJson('models').then((m) => { S.models = m; renderPool(); }).catch(() => {}); }
   const off = poolOff();
   const cap = memoryTogether();
+  // what fits now: the devices step checks the same free memory before it loads
+  const best = bestFit(cap.now);
+  const rows = poolOpen ? poolRows() : null;
+  // everything drawn but the "n s ago" text, which the 1 s tick writes in place
+  // what is shown, as shown: memory moves by a few MB every refresh, the text only by 0.1 GB
+  const sig = JSON.stringify([now.map((p) => [p.id, p.name, off.has(p.id), p.ram ? GBS(p.ram) : null]), GBS(cap.now), poolOpen, rows && rows.map(([n, mb, note]) => [n, GBS(mb), note]), poolBusy, best && [best.id, best.name, best.score, GBS(best.needMb)]]);
+  if (sig === poolSig) { poolAgoNow(box); return; }
+  poolSig = sig;
+  const act = document.activeElement;
+  const had = act && box.contains(act) ? act.dataset.k ?? null : !act || act === document.body ? poolRefocus : null;
   const chips = now.map((p) => {
     const b = el('button', `pool-chip${off.has(p.id) ? '' : ' on'}`, `${off.has(p.id) ? '' : '✓ '}${p.name}${p.ram ? ` · ${(p.ram / 1024).toFixed(1)} GB` : ''}`);
     b.type = 'button';
+    b.dataset.k = `chip:${p.id}`;
     b.setAttribute('aria-pressed', String(!off.has(p.id)));
     b.title = off.has(p.id) ? 'not counted: tap to count it' : 'counted: tap to leave it out';
     b.addEventListener('click', () => {
@@ -2812,26 +2935,112 @@ function renderPool() {
     });
     return b;
   });
-  box.replaceChildren(el('span', 'pool-lead', 'counted:'), el('span', 'pool-chip here on', 'this computer'), ...chips,
-    el('span', 'pool-sum', `free now together about ${(cap.now / 1024).toFixed(1)} GB for a model${cap.max - cap.now > 512 ? ` (about ${(cap.max / 1024).toFixed(1)} GB with other programs on this computer closed)` : ''}`));
-  // the best that fits them (17.11.2026): the highest score among chat models whose size fits
-  if (!S.lineup && !poolAsked) { poolAsked = true; getJson('lineup').then((l) => { S.lineup = l; renderPool(); }).catch(() => {}); }
-  if (!S.models.length && !poolAskedModels) { poolAskedModels = true; getJson('models').then((m) => { S.models = m; renderPool(); }).catch(() => {}); }
-  // what fits now: the devices step checks the same free memory before it loads
-  const best = bestFit(cap.now);
+  box.replaceChildren(el('span', 'pool-lead', 'counted:'), el('span', 'pool-chip here on', 'this computer'), ...chips);
   if (best) {
     const go1 = el('button', 'pool-best', '');
     go1.type = 'button';
+    go1.dataset.k = 'best';
     go1.append('best that fits: ', el('b', '', best.name), ` · ${best.score}/100 · open`);
     go1.title = `${best.name}: about ${(best.needMb / 1024).toFixed(1)} GB, the highest score that fits what the counted devices have free now`;
     go1.addEventListener('click', async () => {
       settings.model = best.id; saveSettings();
       await openConnect();
-      if (W.step === 'model') go({ type: 'model', id: best.id });
+      if (W.step === 'model' || W.step === 'mode') go({ type: 'model', id: best.id });
     });
     box.appendChild(go1);
   }
+  box.appendChild(poolFree(cap, rows));
+  // focus back on the same control; one that closed (the list) hands it to the bubble, and a
+  // disabled one (↻ while checking) gets it back on a later draw
+  if (had) {
+    const find = (k) => [...box.querySelectorAll('[data-k]')].find((x) => x.dataset.k === k);
+    const t = find(had) ?? find('free');
+    if (t && !t.disabled) { t.focus(); poolRefocus = null; } else poolRefocus = had;
+  }
 }
+
+// The free memory as a bubble at the right of the strip (19.11.2026): the total a model can use
+// now; a tap opens where it comes from, device by device. Kept fresh while the page is open
+// (this computer every 5 s, the devices' own numbers every 15 s while the list is open), and ↻
+// asks everything again at once.
+const GBS = (mb) => (mb / 1024).toFixed(1);
+let poolOpen = false, poolAt = 0, poolBusy = false;
+// the open list's rows as [name, usable MB, note], this computer first
+function poolRows() {
+  const hereNow = Math.round((S.lineup?.hereFreeMb ?? 0) * 0.7), hereMax = Math.round((S.lineup?.hereTotalMb ?? 0) * 0.7);
+  return [
+    ['this computer', hereNow, hereMax - hereNow > 512 ? `up to ${GBS(hereMax)} GB with other programs closed` : null],
+    ...poolPeers().map((p) => [p.name, Math.round((p.ram ?? 0) * 0.75), p.ram ? null : 'not measured yet']),
+  ];
+}
+function poolAgoText() {
+  if (poolBusy) return 'checking…';
+  const ago = poolAt ? Math.max(0, Math.round((Date.now() - poolAt) / 1000)) : null;
+  return ago == null ? '' : ago < 2 ? 'just now' : `${ago} s ago`;
+}
+// only the "n s ago" text, in place: nothing is replaced under a press or a focus
+function poolAgoNow(box) {
+  const t = box?.querySelector('.pp-ago');
+  if (t) { const s = poolAgoText(); if (t.textContent !== s) t.textContent = s; }
+}
+function poolFree(cap, rows) {
+  const wrap = el('span', 'pool-free-wrap');
+  const b = el('button', `pool-free${poolOpen ? ' open' : ''}`);
+  b.type = 'button';
+  b.dataset.k = 'free';
+  b.setAttribute('aria-expanded', String(poolOpen));
+  b.title = 'free memory a model can use now: tap for each device';
+  b.append(el('i', 'pool-live'), el('b', '', `${GBS(cap.now)} GB`), ' free');
+  b.addEventListener('click', (e) => { e.stopPropagation(); poolOpen = !poolOpen; renderPool(); if (poolOpen) poolRefresh(true); });
+  wrap.appendChild(b);
+  if (poolOpen && rows) {
+    const pop = el('div', 'pool-pop');
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-label', 'free memory by device');
+    pop.addEventListener('click', (e) => e.stopPropagation());
+    const line = (name, mb, sub) => { const r = el('div', 'pp-row'); const w = el('span', 'pp-name', name); if (sub) w.appendChild(el('small', '', sub)); r.append(w, el('b', '', `${GBS(mb)} GB`)); return r; };
+    for (const [name, mb, sub] of rows) pop.appendChild(line(name, mb, sub));
+    const tot = el('div', 'pp-row pp-total');
+    tot.append(el('span', 'pp-name', 'together'), el('b', '', `${GBS(cap.now)} GB`));
+    pop.appendChild(tot);
+    const foot = el('div', 'pp-foot');
+    foot.appendChild(el('span', 'pp-ago', poolAgoText()));
+    const r = el('button', 'pp-again', '↻');
+    r.type = 'button';
+    r.dataset.k = 'again';
+    r.title = 'ask every device again now';
+    r.setAttribute('aria-label', 'refresh the free memory now');
+    r.disabled = poolBusy;
+    r.addEventListener('click', () => poolRefresh(true));
+    foot.appendChild(r);
+    pop.appendChild(el('p', 'pp-note', 'what a model can use: about 70% of this computer\'s free memory and 75% of each device\'s.'));
+    pop.appendChild(foot);
+    wrap.appendChild(pop);
+    // the strip wraps on a narrow window and the bubble can start a line: the list then opens to the right
+    requestAnimationFrame(() => { if (pop.isConnected && pop.getBoundingClientRect().left < 8) pop.classList.add('left'); });
+  }
+  return wrap;
+}
+async function poolRefresh(probe) {
+  if (poolBusy || isGuest()) return;
+  poolBusy = probe; if (probe) renderPool();
+  try {
+    const [l] = await Promise.all([getJson('lineup').catch(() => null), probe ? refreshPeers(true) : Promise.resolve()]);
+    if (l) S.lineup = l;
+    poolAt = Date.now();
+  } finally { poolBusy = false; renderPool(); }
+}
+document.addEventListener('click', () => { if (poolOpen) { poolOpen = false; renderPool(); } });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && poolOpen) { poolOpen = false; renderPool(); } });
+let poolTick = 0;
+setInterval(() => {
+  if (document.hidden || $('pool')?.hidden) return;
+  poolTick++;
+  // this computer every 5 s; the devices measured again every 15 s while the list is open
+  poolRefresh(poolOpen && poolTick % 3 === 0);
+}, 5000);
+// the "s ago" counts up while the list is open: that text alone, never a redraw
+setInterval(() => { if (poolOpen && !poolBusy && !document.hidden) poolAgoNow($('pool')); }, 1000);
 
 function memoryTogether() {
   const peers = poolPeers().reduce((n, p) => n + (p.ram ?? 0) * 0.75, 0);
@@ -2840,21 +3049,80 @@ function memoryTogether() {
 
 // The lineup with every model joined to its row in GET models (or its reason), plus the files
 // that are only on this computer as their own maker at the end.
+// What the model list measures against (19.11.2026): this computer's share and each counted device's,
+// the same shares memoryTogether adds up.
+function fitContext(phone) {
+  return {
+    here: { max: Math.round((S.lineup?.hereTotalMb ?? 0) * 0.7), now: Math.round((S.lineup?.hereFreeMb ?? 0) * 0.7) },
+    devices: poolPeers().filter((p) => p.ram).map((p) => ({ name: p.name, mb: Math.round(p.ram * 0.75) })),
+    phone: phone?.ram ? { name: phone.name, mb: Math.round(phone.ram * 0.75) } : null,
+    llama: !!S.status?.llama,
+  };
+}
+// the mode the list is for: start a chat picks it first (modeFirst); other ways count everything together
+const listMode = () => (W.modeFirst && W.mode ? W.mode : null);
 function pickTree(phone) {
-  const cap = memoryTogether();
+  const ctx = fitContext(phone);
+  const mode = listMode();
   const rows = new Map(wiz.modelRows(S.models, phone).map((m) => [m.id, m]));
   const join = (m) => {
     const r = rows.get(m.id);
     if (m.why || !r) return { ...m, off: m.why ?? 'not offered on this computer' };
-    const gbs = (mb) => (mb / 1024).toFixed(1);
-    const off = r.needMb > cap.max ? `needs about ${gbs(r.needMb)} GB; this computer and your devices have about ${gbs(cap.max)} GB together` : null;
-    const tight = !off && r.needMb > cap.now ? `more than is free right now (about ${gbs(cap.now)} GB): close other programs or add a device` : null;
-    return { ...m, ...r, off, tight };
+    const { off, tight } = wiz.modeFit(mode, r.needMb, { ...ctx, localOnly: !r.catalog });
+    // the phone's own fit line only where the phone runs it
+    return { ...m, ...r, ...(mode && mode !== 'phone' ? { fit: null } : {}), off, tight };
   };
   const tree = S.lineup.makers.map((k) => ({ ...k, series: k.series.map((x) => ({ ...x, models: x.models.map(join) })) }));
   const local = [...rows.values()].filter((r) => !r.catalog);
-  if (local.length) tree.push({ id: 'local', name: 'on this computer', by: 'files in your models folder', blurb: 'only this computer can run these (here or split): phones fetch models from the internet', series: [{ id: 'local', name: 'files on this computer', blurb: 'gguf files found here', models: local.map((r) => ({ ...r, off: null })) }] });
+  if (local.length) tree.push({ id: 'local', name: 'on this computer', by: 'files in your models folder', blurb: 'only this computer can run these (here or split): phones fetch models from the internet', series: [{ id: 'local', name: 'files on this computer', blurb: 'gguf files found here', models: local.map((r) => ({ ...r, ...(mode && mode !== 'phone' ? { fit: null } : {}), ...wiz.modeFit(mode, r.needMb ?? 0, { ...ctx, localOnly: true }) })) }] });
   return tree;
+}
+
+// my models (19.11.2026): the model downloading right now, its bar and percent
+function mineLoadingRow(ld) {
+  const wrap = el('div', 'mine-loading');
+  wrap.id = 'mine-loading';
+  const name = S.models.find((m) => m.id === ld.id)?.name ?? ld.model;
+  const head = el('div', 'mine-loading-head');
+  const pct = el('span', 'mine-pct', '');
+  pct.id = 'mine-pct';
+  head.append(el('b', '', name), pct);
+  const bar = el('div', 'progress');
+  bar.id = 'mine-progress';
+  bar.setAttribute('role', 'progressbar');
+  const fill = el('div', 'bar');
+  fill.id = 'mine-bar';
+  bar.appendChild(fill);
+  const line = el('span', 'hint', '');
+  line.id = 'mine-line';
+  wrap.append(head, bar, line);
+  paintMineLoading(ld, wrap);
+  return wrap;
+}
+function paintMineLoading(ld, root = document) {
+  const q1 = (id) => root.querySelector(`#${id}`);
+  if (!q1('mine-pct')) return;
+  const f = ld?.frac;
+  q1('mine-pct').textContent = f != null ? `${Math.floor(f * 100)}%` : '…';
+  q1('mine-progress').classList.toggle('indeterminate', f == null);
+  q1('mine-bar').style.width = f != null ? `${Math.round(f * 100)}%` : '';
+  q1('mine-line').textContent = ld?.line ?? '';
+}
+let mineTicker = null;
+function startMineTicker() {
+  if (mineTicker) return;
+  const key = () => `${S.status?.loading?.id ?? ''}|${S.status?.loaded?.model?.id ?? ''}`;
+  let was = key();
+  mineTicker = setInterval(async () => {
+    if (pickKind !== 'mine' || !$('connect').open || W.step !== 'model' || pickAt.maker) { clearInterval(mineTicker); mineTicker = null; return; }
+    await refreshStatus().catch(() => {});
+    const now = key();
+    if (now === was) { if (S.status?.loading) paintMineLoading(S.status.loading); return; }
+    // a download started or ended, or a model was loaded or closed: draw the list again
+    was = now;
+    try { S.models = await getJson('models'); } catch {}
+    renderWiz(true);
+  }, 1000);
 }
 
 function modelButton(m, phone) {
@@ -3118,6 +3386,9 @@ const VIEWS = {
 
     if (!maker) {
       out.push(q('which model?'));
+      // the mode picked first (19.11.2026): say what the list is measured against
+      const MODE_NOTE = { here: 'runs on this computer alone: models are judged by its memory.', phone: `runs on ${phone?.name ?? 'the phone'} alone: models are judged by its memory.`, apart: 'runs apart: every device holds a whole copy, so a model has to fit on each one that should answer.', split: 'runs split: the parts are spread over this computer and your devices, so their memory counts together.' };
+      if (listMode() && pickKind !== 'mine') out.push(para(MODE_NOTE[listMode()], 'hint mode-note'));
       const note = loadedNote();
       if (note) out.push(note);
       // a coding model (17.11.2026): its own list, best first; the chat list leaves them out
@@ -3125,8 +3396,14 @@ const VIEWS = {
       // (here when this computer has it, else the way used last), no download
       if (pickKind === 'mine') {
         const holds = new Set(S.peers.map((p) => p.holds).filter(Boolean));
-        const list = S.models.filter((m) => m.here || holds.has(m.file)).map((m) => ({ ...m, score: scoreOf(m.id) }))
+        const ld = S.status?.loading ?? null;
+        const list = S.models.filter((m) => (m.here || holds.has(m.file)) && m.id !== ld?.id).map((m) => ({ ...m, score: scoreOf(m.id) }))
           .sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
+        // the one downloading now (19.11.2026): on top, with its percent, updated live; the list is
+        // watched while open, so one that starts after opening comes up too
+        if (ld) out.push(mineLoadingRow(ld));
+        startMineTicker();
+        if (!list.length && ld) return out;
         if (!list.length) { out.push(para('no model is downloaded yet: pick one under start a chat, and it stays here for next time.', 'hint')); return out; }
         const box = el('div', 'model-list wiz-models');
         for (const m of list) {
@@ -3138,7 +3415,46 @@ const VIEWS = {
             W = wiz.next(W, { type: 'model', id: m.id });
             go({ type: 'mode', mode });
           });
-          box.appendChild(fresh);
+          // the one running now (19.11.2026): "close the model" unloads it at once, and its × closes it
+          // first; × deletes the file from this computer (one only on a phone is deleted on the phone)
+          const running = m.id === l?.model?.id;
+          if (m.here || running) {
+            const wrap = el('div', 'mine-row');
+            if (running) {
+              fresh.querySelector('b')?.append(' ', el('span', 'run-tag', 'running'));
+              const c = el('button', 'mine-close', 'close the model');
+              c.type = 'button';
+              c.title = `unload ${m.name} now: it stops answering and frees its memory; the file stays`;
+              c.addEventListener('click', async (e) => {
+                e.stopPropagation();
+                c.disabled = true;
+                try { await postJson('unload'); toast(`${m.name} closed`); }
+                catch (err) { toast(err.message); }
+                await refreshStatus().catch(() => {});
+                renderWiz(true);
+              });
+              wrap.append(fresh, c);
+            } else wrap.append(fresh);
+            if (m.here) {
+              const x = el('button', 'mine-del', '×');
+              x.type = 'button';
+              x.title = `delete ${m.name} from this computer`;
+              x.setAttribute('aria-label', `delete ${m.name} from this computer`);
+              x.addEventListener('click', async (e) => {
+                e.stopPropagation();
+                if (!confirm(`delete ${m.name} (${gb(m.size)}) from this computer?${running ? ' it is running now: it is closed first.' : ''} it has to be downloaded again to use it.`)) return;
+                x.disabled = true;
+                try {
+                  if (running) await postJson('unload');
+                  const r = await postJson('models/delete', { id: m.id }); S.models = r.models; toast(`${m.name} deleted`);
+                } catch (err) { x.disabled = false; toast(err.message); }
+                await refreshStatus().catch(() => {});
+                renderWiz(true);
+              });
+              wrap.append(x);
+            }
+            box.appendChild(wrap);
+          } else box.appendChild(fresh);
         }
         out.push(para('already downloaded: tap one to open it.', 'hint'), box);
         return out;
@@ -3177,7 +3493,9 @@ const VIEWS = {
   },
 
   mode: () => {
-    const model = S.models.find((m) => m.id === W.model) ?? null;
+    // mode first: picking a mode clears the model (wizard.js next()), so a model left from an
+    // earlier walk is neither named here nor used to rule a card out
+    const model = W.modeFirst ? null : S.models.find((m) => m.id === W.model) ?? null;
     const out = [q('how should it run?')];
     if (model) out.push(para(model.name, 'wiz-name'));
     const box = el('div', 'choices two');
@@ -3295,7 +3613,7 @@ function wizSignature() {
     W.step === 'wifi-list' ? found : null,
     W.step === 'connected' ? S.peers.find((x) => x.id === W.peerId)?.name : null,
     W.step === 'pick' ? [wizPick, wizPickChecking] : null,
-    W.step === 'model' || W.step === 'mode' || W.step === 'pick' ? [S.models.length, S.peers.map((x) => [x.id, x.reach?.ok, x.holds, x.ram]), settings.model, S.status?.loaded?.model?.id, !!S.status?.llama, !!S.lineup, pickAt] : null]);
+    W.step === 'model' || W.step === 'mode' || W.step === 'pick' ? [S.models.length, S.peers.map((x) => [x.id, x.reach?.ok, x.holds, x.ram]), settings.model, W.model, W.modeFirst, W.mode, S.status?.loaded?.model?.id, !!S.status?.llama, !!S.lineup, pickAt] : null]);
 }
 
 function renderWiz(force = false) {
@@ -3311,7 +3629,9 @@ function renderWiz(force = false) {
   body.replaceChildren(...(VIEWS[W.step] ?? VIEWS.how)());
   // the dots: where this question sits
   const first = W.chat ? 3 : 0; // start a chat: model · mode · devices · load
-  const stage = Math.max(0, wiz.stageOf(W.step) - first);
+  // how it runs first (19.11.2026): the mode is the first dot, the model the second
+  const swap = { model: 'mode', mode: 'model' };
+  const stage = Math.max(0, wiz.stageOf(W.modeFirst && swap[W.step] ? swap[W.step] : W.step) - first);
   const names = wiz.STAGES.slice(first);
   const dots = $('wiz-dots');
   dots.replaceChildren(...names.map((name, i) => { const li = el('li', i < stage ? 'past' : i === stage ? 'now' : ''); if (i === stage) li.setAttribute('aria-current', 'step'); return li; }));
@@ -3480,8 +3800,12 @@ async function openConnect(auto, vision, kind) {
   try { peers = S.peers = await getJson('peers'); } catch {}
   // start a chat (6.11.2026): devices are added in the devices bubble, so this sheet begins at
   // the model (or the load running); the cable and wi-fi steps are reached from "add a device"
-  let start = S.status?.loading ? 'load' : 'model';
-  W = { ...W, chat: true, vision };
+  // how it runs first (19.11.2026): start a chat and a coding model ask the mode, then show the
+  // models with what fits that way; my models and a photo's model keep the model first
+  const modeFirst = pickKind === 'chat' || pickKind === 'code';
+  const first = modeFirst ? 'mode' : 'model';
+  let start = S.status?.loading && pickKind !== 'mine' ? 'load' : first;
+  W = { ...W, chat: true, vision, modeFirst };
   $('connect-title').textContent = vision ? 'a model that sees photos' : pickKind === 'code' ? 'a coding model' : pickKind === 'mine' ? 'my models' : 'start a chat';
   const d = $('connect');
   const show = (step) => {
@@ -3496,7 +3820,7 @@ async function openConnect(auto, vision, kind) {
     show('checking');
     try { peers = S.peers = await postJson('peers/probe'); wizModelsProbed = Date.now(); } catch {}
     if (run !== wizRun) return;
-    start = S.status?.loading ? 'load' : 'model';
+    start = S.status?.loading ? 'load' : first;
   }
   show(start);
   enterStep();
@@ -3653,7 +3977,11 @@ function skillForm(s) {
 function renderSetSkills() {
   const list = $('set-skills');
   list.replaceChildren();
-  for (const s of sk.allSkills(settings)) {
+  // search (19.11.2026): by name, /id, what it does or what the model is told
+  const qs = ($('skill-search')?.value ?? '').trim().toLowerCase();
+  const shown = sk.allSkills(settings).filter((s) => !qs || [s.name, s.id, s.about, s.text].some((v) => (v ?? '').toLowerCase().includes(qs)));
+  $('skill-none').hidden = !!shown.length;
+  for (const s of shown) {
     const li = el('li', `skill-row${s.on ? '' : ' off'}`);
     const sw = el('label', 'switch');
     const box = el('input');
@@ -3691,6 +4019,7 @@ function renderSetSkills() {
     list.appendChild(li);
   }
 }
+$('skill-search').addEventListener('input', () => renderSetSkills());
 $('skill-add').addEventListener('submit', (e) => {
   e.preventDefault();
   const body = { name: $('skill-name').value, about: $('skill-about').value, text: $('skill-text').value };

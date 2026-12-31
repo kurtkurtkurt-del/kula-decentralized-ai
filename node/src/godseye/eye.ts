@@ -88,6 +88,8 @@ export function cleanAction(a: unknown): SuggestAction | null {
     case 'cap': return gbOk(x.gb) && gbOk(x.from) ? { do: 'cap', gb: x.gb as number, from: x.from as number } : null;
     case 'anchor': return x.on === true ? { do: 'anchor', on: true } : null;
     case 'cancel': return typeof x.project === 'string' && x.project.length >= 1 && x.project.length <= 200 ? { do: 'cancel', project: x.project } : null;
+    // the answer being written now, by when it started (ruminate.ts): sameAction compares answer too
+    case 'stop': return typeof x.answer === 'number' && Number.isSafeInteger(x.answer) && x.answer > 0 ? { do: 'stop', answer: x.answer } : null;
     default: return null;
   }
 }
@@ -119,10 +121,13 @@ export function sameAction(a: unknown, b: unknown): boolean {
 
 /** a dismissed card is the same card while it says the same kind of action: do, model and mode. Its
  *  devices (they follow who is reachable), ctx and here may change without the person's "no" ending;
- *  load → unload, another model or another mode is a new card. Missing on either side is never the same. */
+ *  load → unload, another model or another mode is a new card. A stop is the same card only for the
+ *  same answer (its since): turning one answer's stop down says nothing of the next answer's.
+ *  Missing on either side is never the same. */
 export function sameDismissal(a: unknown, b: unknown): boolean {
   if (a == null || b == null || typeof a !== 'object' || typeof b !== 'object') return false;
   const x = a as Record<string, unknown>, y = b as Record<string, unknown>;
+  if (x.do === 'stop' && (typeof x.answer !== 'number' || x.answer !== y.answer)) return false;
   return x.do === y.do && x.model === y.model && x.mode === y.mode;
 }
 
@@ -181,14 +186,17 @@ export interface EyeView {
 }
 
 /** a rejection: the card id and the kind of action the person turned down (sameDismissal's do, model,
- *  mode), how often, when last, and until when it hides */
-interface Rejection { id: string; a: { do: string; model?: string; mode?: string }; count: number; at: number; until: number }
+ *  mode; a stop's answer too), how often, when last, and until when it hides */
+interface Rejection { id: string; a: { do: string; model?: string; mode?: string; answer?: number }; count: number; at: number; until: number }
 /** one accept or reject of a change card, for its branch's record */
 interface Decision { at: number; branch: BranchId; id: string; a: 'accept' | 'reject' }
 
 const kindOf = (a: SuggestAction): Rejection['a'] => {
-  const x = a as { do: string; model?: unknown; mode?: unknown };
-  return { do: x.do, ...(typeof x.model === 'string' ? { model: x.model } : {}), ...(typeof x.mode === 'string' ? { mode: x.mode } : {}) };
+  const x = a as { do: string; model?: unknown; mode?: unknown; answer?: unknown };
+  return {
+    do: x.do, ...(typeof x.model === 'string' ? { model: x.model } : {}), ...(typeof x.mode === 'string' ? { mode: x.mode } : {}),
+    ...(x.do === 'stop' && typeof x.answer === 'number' ? { answer: x.answer } : {}),
+  };
 };
 const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
@@ -203,7 +211,8 @@ function readCardsNotes(v: unknown): { rejected: Rejection[]; record: Decision[]
     if (!num(e.count) || e.count < 1 || !num(e.at) || !num(e.until)) continue;
     rejected.push({
       id: e.id, count: Math.min(Math.floor(e.count), 1000), at: e.at, until: e.until,
-      a: { do: a.do, ...(typeof a.model === 'string' ? { model: a.model.slice(0, 200) } : {}), ...(typeof a.mode === 'string' ? { mode: a.mode.slice(0, 20) } : {}) },
+      a: { do: a.do, ...(typeof a.model === 'string' ? { model: a.model.slice(0, 200) } : {}), ...(typeof a.mode === 'string' ? { mode: a.mode.slice(0, 20) } : {}),
+        ...(a.do === 'stop' && num(a.answer) ? { answer: a.answer } : {}) },
     });
   }
   const record: Decision[] = [];

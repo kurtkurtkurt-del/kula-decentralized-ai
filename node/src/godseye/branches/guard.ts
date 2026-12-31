@@ -184,6 +184,7 @@ const LAYERS_MAX = 10_000;
 const PARAMS_MAX = 10_000;           // billion parameters
 const PAIRED_MAX = 1e6;
 const COUNT_MAX = 1e9;
+const THINK_MS_MAX = 24 * 3600_000;   // work.answering.thinkMs: a day at most
 const PARTS_MAX = 100_000;
 const DAY_MAX = 1000;                // reasons in one rejectsDay
 const TEMP_MIN = -30;                // a phone battery's °C: a reading outside this is no reading
@@ -520,6 +521,25 @@ function workOf(raw: unknown): EyeWork {
         line: word(raw.loading.line, LINE),
       }
     : null;
+  // loops (ui/loop.ts): an object with a usable count, else left out; the model id cleaned the way
+  // loadedOf cleans the loaded one, so the models branch compares like with like
+  const lc = isObj(raw.loops) ? capped(raw.loops.n, 0, COUNT_MAX) : null;
+  const loops = isObj(raw.loops) && lc !== null
+    ? { n: lc, at: timeOr(raw.loops.at, null), model: entryId(raw.loops.model) }
+    : null;
+  // answering (ui/ruminate.ts): null stays null; an object whose every field is usable is kept
+  // (counts capped, thinkMs at most a day, reuse clamped into 0..1), anything else is left out
+  let answering: EyeWork['answering'] | undefined;
+  if (raw.answering === null) answering = null;
+  else if (isObj(raw.answering)) {
+    const a = raw.answering;
+    const since = timeOr(a.since, null), model = entryId(a.model);
+    const thinkWords = capped(a.thinkWords, 0, COUNT_MAX), thinkMs = capped(a.thinkMs, 0, THINK_MS_MAX);
+    const reuse = capped(a.reuse, 0, 1);
+    if (since !== null && model !== null && thinkWords !== null && thinkMs !== null && reuse !== null) {
+      answering = { since, model, thinkWords, thinkMs, reuse, circling: bool2(a.circling) };
+    }
+  }
   const decisions = list(raw.decisions)
     .map((d) => (isObj(d) && isTime(d.at) ? { at: d.at, text: word(d.text, DECISION) } : null))
     .filter((d): d is { at: number; text: string } => d !== null);
@@ -531,6 +551,8 @@ function workOf(raw: unknown): EyeWork {
     decisions,
     llama: bool2(raw.llama),
     ...(isObj(raw.photos) ? { photos: { n: capped(raw.photos.n, 0, COUNT_MAX) ?? 0, unseen: capped(raw.photos.unseen, 0, COUNT_MAX) ?? 0, at: timeOr(raw.photos.at, null) } } : {}),
+    ...(loops ? { loops } : {}),
+    ...(answering !== undefined ? { answering } : {}),
   };
 }
 

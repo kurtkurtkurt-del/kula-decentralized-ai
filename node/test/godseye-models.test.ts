@@ -2,10 +2,17 @@
 // An apart load that leaves this computer out says here:false (kula's engine runs this computer in
 // apart unless told so); a card that loads a model not on this computer says it is fetched first,
 // and the memory warning prefers a smaller model that is already here. Cards only; nothing runs.
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'kula-models-'));
+after(() => fs.rmSync(HOME, { recursive: true, force: true }));
 
 const models = await import('../src/godseye/branches/models.ts');
+const { GodsEye, dark, BRANCH_IDS } = await import('../src/godseye/index.ts');
 
 const AT = 1_000_000;
 const dev = (o: Record<string, unknown> = {}): any => ({
@@ -106,4 +113,143 @@ test('memory dropped here and only a model not here fits: the warning says it is
   assert.ok(c, 'no tight card');
   assert.deepEqual(c.action, { do: 'load', model: 'away', mode: 'here', devices: [] });
   assert.match(c.why, /Away \(4\.4 GB\) fits; it is fetched first \(2\.8 GB\)/);
+});
+
+// 19.11.2026: kula stopped an answer that kept repeating (ui/loop.ts, work.loops)
+test('a loop of the loaded model: a card loads the smallest bigger model that fits; none fits: a warning', () => {
+  const cur = model({ id: 'q2', name: 'Qwen3.5 2B', file: 'q2.gguf', size: 1.3e9, needMb: 2000 });
+  const mid = model({ id: 'q4', name: 'Qwen3.5 4B', file: 'q4.gguf', size: 2.7e9, needMb: 3500 });
+  const huge = model({ id: 'q9', name: 'Qwen3.5 9B', file: 'q9.gguf', size: 6e9, needMb: 7000 });
+  const work = (loops?: any) => ({ loaded: loaded('here', cur, [local]), ...(loops ? { loops } : {}) });
+  const { look, card, b } = branch();
+  for (let i = 0; i < 4; i++) look(snap({ host: { name: 'mac', freeMb: 8000 }, models: [cur, mid, huge], work: work() }));
+  assert.equal(b.view().suggestions.filter((c: any) => c.id.startsWith('models:loop')).length, 0, 'no loop yet: no card');
+  for (let i = 0; i < 4; i++) look(snap({ host: { name: 'mac', freeMb: 8000 }, models: [cur, mid, huge], work: work({ n: 1, at: AT + 21000, model: 'q2' }) }));
+  const c = card('models:loop:q4');
+  assert.ok(c, 'no loop card');
+  assert.equal(c.kind, 'suggest');
+  assert.deepEqual(c.action, { do: 'load', model: 'q4', mode: 'here', devices: [] });
+  assert.match(c.title, /Qwen3\.5 2B got stuck repeating itself: load Qwen3\.5 4B/);
+  assert.doesNotMatch(c.why + c.title, /naber|what's up/, 'never the text');
+
+  // nothing bigger fits: a warning without an action
+  const w = branch();
+  for (let i = 0; i < 4; i++) w.look(snap({ host: { name: 'mac', freeMb: 2600 }, models: [cur, mid], work: work({ n: 1, at: AT + 1000, model: 'q2' }) }));
+  const warn = w.card('models:loop:q2');
+  assert.ok(warn, 'no loop warning');
+  assert.equal(warn.kind, 'warn');
+  assert.equal(warn.action, null);
+
+  // another model loaded now: the old loop says nothing about it
+  const o = branch();
+  for (let i = 0; i < 4; i++) o.look(snap({ host: { name: 'mac', freeMb: 8000 }, models: [cur, mid, huge], work: { loaded: loaded('here', mid, [local]), loops: { n: 1, at: AT + 1000, model: 'q2' } } }));
+  assert.equal(o.b.view().suggestions.filter((x: any) => x.id.startsWith('models:loop')).length, 0);
+});
+
+// 19.11.2026 (Fable verdict 1, DO 2): the loop card's step up is a real one (BIGGER ×), one already here first
+test('a loop card skips a model only a little bigger, and prefers a bigger model already here to a smaller one to fetch', () => {
+  const cur = model({ id: 'q2', name: 'Qwen3.5 2B', file: 'q2.gguf', size: 1.3e9, needMb: 2000 });
+  const nudge = model({ id: 'q2b', name: 'Nudge 2B', file: 'q2b.gguf', size: 1.35e9, needMb: 2050 });   // ~2.5% bigger
+  const three = model({ id: 'q3', name: 'Qwen 3B', file: 'q3.gguf', size: 2e9, needMb: 2700, here: false });
+  const four = model({ id: 'q4', name: 'Qwen3.5 4B', file: 'q4.gguf', size: 2.7e9, needMb: 3500, here: true });
+  const work = { loaded: loaded('here', cur, [local]), loops: { n: 1, at: AT + 1000, model: 'q2' } };
+  const loopCards = (b: any) => b.view().suggestions.filter((c: any) => c.id.startsWith('models:loop'));
+
+  // only a ~2.5% step: skipped, so nothing bigger is worth it: the warning
+  const a = branch();
+  for (let i = 0; i < 4; i++) a.look(snap({ host: { name: 'mac', freeMb: 8000 }, models: [cur, nudge], work }));
+  assert.deepEqual(loopCards(a.b).map((c: any) => c.id), ['models:loop:q2']);
+  assert.equal(loopCards(a.b)[0].kind, 'warn');
+
+  // the nudge is skipped for the real step up too
+  const n = branch();
+  for (let i = 0; i < 4; i++) n.look(snap({ host: { name: 'mac', freeMb: 8000 }, models: [cur, nudge, four], work }));
+  assert.deepEqual(loopCards(n.b).map((c: any) => c.id), ['models:loop:q4']);
+
+  // a 3B to fetch and a 4B already here both fit and both are >= BIGGER ×: the 4B here wins
+  assert.ok(three.needMb >= cur.needMb * models.BIGGER && four.needMb >= cur.needMb * models.BIGGER);
+  const h = branch();
+  for (let i = 0; i < 4; i++) h.look(snap({ host: { name: 'mac', freeMb: 8000 }, models: [cur, three, four], work }));
+  const c = h.card('models:loop:q4');
+  assert.ok(c, `no here-first loop card: ${loopCards(h.b).map((x: any) => x.id)}`);
+  assert.deepEqual(c.action, { do: 'load', model: 'q4', mode: 'here', devices: [] });
+  assert.doesNotMatch(c.why, /fetched first/);
+  assert.equal(h.card('models:loop:q3'), undefined);
+
+  // with no bigger one here, the smallest that fits: the 3B, fetched first
+  const f = branch();
+  for (let i = 0; i < 4; i++) f.look(snap({ host: { name: 'mac', freeMb: 8000 }, models: [cur, three, { ...four, here: false }], work }));
+  const g = f.card('models:loop:q3');
+  assert.ok(g, 'no smallest-step loop card');
+  assert.match(g.why, /fetched first/);
+});
+
+// 19.11.2026 (Fable verdict 1, DO 1): the real path: the eye's guard (clean) carries work.loops to the
+// models branch, so its loop card reaches the eye's cards at weight 3, and × hides it
+test('an eye whose look carries a loop of the loaded model shows the models:loop card at weight 3; dismiss hides it', () => {
+  const cur = model({ id: 'q2', name: 'Qwen3.5 2B', file: 'q2.gguf', size: 1.3e9, needMb: 2000 });
+  const four = model({ id: 'q4', name: 'Qwen3.5 4B', file: 'q4.gguf', size: 2.7e9, needMb: 3500 });
+  const clock = { at: AT };
+  const look = () => snap({ at: clock.at, host: { name: 'mac', freeMb: 8000 }, models: [cur, four], work: { loaded: loaded('here', cur, [local]), loops: { n: 1, at: AT, model: 'q2' } } });
+  const quiet = Object.fromEntries(BRANCH_IDS.filter((id: string) => id !== 'models').map((id: string) => [id, () => ({ id, observe() {}, view: () => ({ ...dark(), built: true, stat: 'x' }) })]));
+  const eye = new GodsEye({ snapshot: look, dir: path.join(HOME, 'eye'), now: () => clock.at, makers: quiet } as any);
+  const loopCards = () => eye.view().cards.filter((c: any) => c.id.startsWith('models:loop'));
+  for (let i = 0; i < 4; i++) { clock.at += 5000; eye.tick(); }
+  const c = loopCards();
+  assert.deepEqual(c.map((x: any) => x.id), ['models:loop:q4'], 'the guard let the loop through');
+  assert.equal(c[0].weight, 3);
+  assert.equal(c[0].kind, 'suggest');
+  assert.equal(eye.dismiss('models:loop:q4'), true);
+  clock.at += 5000; eye.tick();
+  assert.deepEqual(loopCards(), [], 'gone after dismiss');
+});
+
+test('a loop card and a bigger card never offer the same load: the loop card says it', () => {
+  const cur = model({ id: 'q2', name: 'Qwen3.5 2B', file: 'q2.gguf', size: 1.3e9, needMb: 2000 });
+  const q4 = model({ id: 'q4', name: 'Qwen3.5 4B', file: 'q4.gguf', size: 2.7e9, needMb: 3500 });
+  const q9 = model({ id: 'q9', name: 'Qwen3.5 9B', file: 'q9.gguf', size: 6e9, needMb: 7000 });
+  const loops = { n: 1, at: AT + 1000, model: 'q2' };
+  const one = branch();
+  for (let i = 0; i < 4; i++) one.look(snap({ host: { name: 'mac', freeMb: 5000 }, models: [cur, q4], work: { loaded: loaded('here', cur, [local]), loops } }));
+  assert.ok(one.card('models:loop:q4'), 'no loop card');
+  assert.equal(one.card('models:bigger:q4'), undefined, 'the same load twice');
+  // a second, larger fit: its bigger card stays
+  const two = branch();
+  for (let i = 0; i < 4; i++) two.look(snap({ host: { name: 'mac', freeMb: 12000 }, models: [cur, q4, q9], work: { loaded: loaded('here', cur, [local]), loops } }));
+  assert.ok(two.card('models:loop:q4'), 'no loop card');
+  assert.ok(two.card('models:bigger:q9'), 'the larger bigger card went too');
+});
+
+// 19.11.2026 (ruminate.ts, DECISION-rumination DO 8): the answer being written now goes in circles
+// while thinking: a weight-3 warning with a stop, in a split too, live (no SHOW / HIDE looks)
+test('a split whose answer goes in circles: the circling card shows on the first look and goes on the next one without the record', () => {
+  const cur = model({ id: 'q4', name: 'Qwen3.5 4B', file: 'q4.gguf', size: 2.7e9, needMb: 3500 });
+  const phone = { id: 'p1', name: 'pixel', local: false, busy: true, tps: null, done: 0 };
+  const parts = [{ id: 'local', name: 'mac', local: true, mb: 1500, layers: 15 }, { id: 'p1', name: 'pixel', local: false, mb: 1700, layers: 17 }];
+  const split = { ...loaded('split', cur, [local, phone]), parts };
+  const since = AT - 600_000;
+  const answering = { since, model: 'q4', thinkWords: 700, thinkMs: 9.6 * 60_000, reuse: 0.31, circling: true };
+  const { look, card, b } = branch();
+  const circling = () => b.view().suggestions.filter((c: any) => c.id.startsWith('models:circling'));
+  look(snap({ devices: [dev()], models: [cur], work: { loaded: split, chatting: 1, answering: { ...answering, circling: false } } }));
+  assert.deepEqual(circling(), [], 'thinking, not in circles: no card');
+  look(snap({ devices: [dev()], models: [cur], work: { loaded: split, chatting: 1, answering } }));
+  const c = card('models:circling:q4');
+  assert.ok(c, `no circling card on the first look: ${b.view().suggestions.map((x: any) => x.id)}`);
+  assert.equal(c.kind, 'warn');
+  assert.equal(c.weight, 3);
+  assert.equal(c.label, 'stop');
+  assert.deepEqual(c.action, { do: 'stop', answer: since });
+  assert.equal(c.title, 'Qwen3.5 4B is going in circles while thinking');
+  assert.equal(c.why, 'it has thought for 10 minutes, 700 words, and about 31% of its last 300 words repeat what it already thought. stop and ask again, or let it go on: it may still answer.');
+  // the answer ended (or was stopped): the next look has no record, and the card is gone at once
+  look(snap({ devices: [dev()], models: [cur], work: { loaded: split, chatting: 0, answering: null } }));
+  assert.deepEqual(circling(), [], 'gone on the first look without it');
+  look(snap({ devices: [dev()], models: [cur], work: { loaded: split, chatting: 1, answering } }));
+  assert.ok(card('models:circling:q4'), 'back on the first look again');
+  look(snap({ devices: [dev()], models: [cur], work: { loaded: split, chatting: 1 } }));
+  assert.deepEqual(circling(), [], 'gone when the engine does not say it at all');
+  // the exact-loop card is unchanged: still not in a split (a separate job)
+  look(snap({ devices: [dev()], models: [cur], work: { loaded: split, loops: { n: 1, at: AT, model: 'q4' } } }));
+  assert.deepEqual(b.view().suggestions.filter((x: any) => x.id.startsWith('models:loop')), []);
 });

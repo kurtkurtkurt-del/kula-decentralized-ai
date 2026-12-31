@@ -284,6 +284,11 @@ export async function startUi(opts: UiOptions): Promise<UiServer> {
         projects.cancel(p.id);
         return { word: 'cancelled the night project' };  // never its title: the person's own request text goes to the feed and box
       }
+      // the answer being written now (ruminate.ts): only while it still runs
+      case 'stop': {
+        if (typeof engine.stopAnswer !== 'function' || !engine.stopAnswer(a.answer)) throw new Refused(409, 'that answer is over already');
+        return { word: 'stopped the answer' };
+      }
     }
   };
 
@@ -503,6 +508,10 @@ export async function startUi(opts: UiOptions): Promise<UiServer> {
       log(`deleted ${n} chat${n === 1 ? '' : 's'} (the page's data controls)`);
       return json(res, 200, { deleted: n });
     }
+    if (route === 'models/delete') {
+      if (typeof body?.id !== 'string') return json(res, 400, { error: 'which model?' });
+      try { return json(res, 200, { deleted: engine.deleteModel(body.id), models: engine.models() }); } catch (e) { return fail(e, 409); }
+    }
     if (route === 'data/forget-brain') {
       if (body?.confirm !== 'forget') return json(res, 400, { error: 'confirm with "forget"' });
       const n = eye ? eye.forget() : 0;
@@ -692,8 +701,10 @@ export async function startUi(opts: UiOptions): Promise<UiServer> {
         const r = await engine.chat(messages, (t) => sse.send({ t }), {
           maxTokens: posNum(body.maxTokens, 1024, 32768), temperature: Number.isFinite(Number(body.temperature)) ? Math.max(0, Math.min(2, Number(body.temperature))) : 0.7, signal: ac.signal, use: guest ? 'guest' : 'chat',
           photos, onReading: (x) => sse.send({ reading: x.by, n: x.n, tight: x.tight }),
+          // thinking in circles (ruminate.ts): numbers only, for the line under the thinking box
+          onCircle: (x) => { if (!res.writableEnded) sse.send({ rum: { words: x.words, reuse: x.reuse } }); },
         });
-        sse.end({ done: true, tokens: r.tokens, ms: r.ms, firstMs: r.firstMs, tps: r.tps, device: r.device, stopped: r.stopped === true, ...(r.photos ? { photos: r.photos } : {}) });
+        sse.end({ done: true, tokens: r.tokens, ms: r.ms, firstMs: r.firstMs, tps: r.tps, device: r.device, stopped: r.stopped === true, ...(r.looped ? { looped: true } : {}), ...(r.circled ? { circled: true } : {}), ...(r.photos ? { photos: r.photos } : {}) });
       } catch (e) { sse.end({ error: (e as Error).message }); }
       open.delete(res);
       return;

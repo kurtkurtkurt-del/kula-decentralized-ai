@@ -296,3 +296,34 @@ test('unhide never ends a dismissal or an applied card with another action, but 
   assert.equal(eye.unhide('planner:b', 'the load failed', load), true);
   assert.deepEqual(eye.view().cards.map((c) => c.id), ['planner:b']);
 });
+
+// verdict 19.11.2026: a reject (or ×) of the circling stop card turns down that answer's stop only;
+// the next answer that goes in circles shows its card at once, the rejected answer's stays hidden
+test('a rejected or dismissed stop card hides only that answer\'s card, not the next answer\'s', () => {
+  let at = 2_000_000;
+  const A = at - 600_000, B = at - 60_000;
+  let answering: unknown = { since: A, model: 'q4', thinkWords: 700, thinkMs: 9.6 * 60_000, reuse: 0.31, circling: true };
+  const eye = new GodsEye({ snapshot: () => ({ ...snap(at), work: { ...snap(at).work, chatting: 1, answering } }) as any,
+    dir: path.join(HOME, 'stop-answer'), now: () => at });
+  const look = () => { at += 5000; eye.tick(); return eye.view().cards.filter((c) => c.id === 'models:circling:q4'); };
+  let shown = look();
+  assert.equal(shown.length, 1, `no circling card: ${eye.view().cards.map((c) => c.id)}`);
+  assert.deepEqual(shown[0].action, { do: 'stop', answer: A });
+  assert.equal(eye.reject('models:circling:q4'), true);
+  assert.deepEqual(look(), [], 'answer A: rejected, hidden');
+  answering = { since: B, model: 'q4', thinkWords: 500, thinkMs: 6 * 60_000, reuse: 0.3, circling: true };
+  shown = look();
+  assert.equal(shown.length, 1, 'answer B goes in circles: its card shows, the reject of A does not hide it');
+  assert.equal(shown[0].weight, 3);
+  assert.deepEqual(shown[0].action, { do: 'stop', answer: B });
+  answering = { since: A, model: 'q4', thinkWords: 800, thinkMs: 10 * 60_000, reuse: 0.32, circling: true };
+  assert.deepEqual(look(), [], 'answer A again: still rejected');
+  // × on B's card hides B only, and A's rejection still holds
+  answering = { since: B, model: 'q4', thinkWords: 520, thinkMs: 6.2 * 60_000, reuse: 0.3, circling: true };
+  assert.equal(look().length, 1);
+  assert.equal(eye.dismiss('models:circling:q4'), true);
+  assert.deepEqual(look(), [], 'answer B: dismissed, hidden');
+  const C = at - 30_000;
+  answering = { since: C, model: 'q4', thinkWords: 400, thinkMs: 5 * 60_000, reuse: 0.3, circling: true };
+  assert.deepEqual(look().map((c) => c.action), [{ do: 'stop', answer: C }], 'answer C after B was closed: shown');
+});

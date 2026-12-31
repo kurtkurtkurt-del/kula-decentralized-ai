@@ -81,3 +81,16 @@ test('brain map: the page imports it and serves and packs it', () => {
   assert.ok(UI_STATIC.includes('brainmap.js'));
   assert.match(fs.readFileSync(path.join(NODE_DIR, 'src/ui/static/app.js'), 'utf8'), /from '\.\/brainmap\.js'/);
 });
+
+// 19.11.2026 (Fable verdict 1, DO 3): a card to do now is never behind "show all"
+test('brain cards: weight-3 cards are always shown, then the others up to three; open shows all', () => {
+  const c = (id: string, weight: number) => ({ id, weight });
+  const ids = (l: { id: string }[]) => l.map((x) => x.id);
+  const five = [c('a', 2), c('b', 1), c('c', 2), c('d', 3), c('e', 1)];
+  assert.deepEqual(ids(bm.shownCards(five, false)), ['d', 'a', 'b']);
+  assert.deepEqual(ids(bm.shownCards(five, true)), ['a', 'b', 'c', 'd', 'e']);
+  const urgent = [c('x', 3), c('y', 3), c('z', 2), c('w', 3), c('v', 3)];
+  assert.deepEqual(ids(bm.shownCards(urgent, false)), ['x', 'y', 'w', 'v'], 'four to do now: all four, nothing else');
+  assert.deepEqual(ids(bm.shownCards([c('a', 2), c('b', 1)], false)), ['a', 'b']);
+  assert.deepEqual(bm.shownCards([], false), []);
+});

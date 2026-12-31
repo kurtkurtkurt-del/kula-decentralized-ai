@@ -84,10 +84,11 @@ export function back(w) {
     case 'wifi-apart': return w.found?.paired ? 'wifi-list' : 'wifi-code';
     case 'hotspot': return 'wifi-apart';
     case 'connected': return w.way === 'cable' ? 'how' : 'wifi-list';
-    case 'model': return w.chat ? null : w.peerId ? 'connected' : 'how';
-    case 'mode': return 'model';
-    case 'pick': return 'mode';
-    case 'load': return w.vision ? 'model' : w.picked && PICK_MODES.has(w.mode) ? 'pick' : 'mode'; // the "+": model, then the load
+    // start a chat asks how it runs first, then the model (modeFirst, 19.11.2026)
+    case 'model': return w.modeFirst ? 'mode' : w.chat ? null : w.peerId ? 'connected' : 'how';
+    case 'mode': return w.modeFirst ? (w.chat ? null : w.peerId ? 'connected' : 'how') : 'model';
+    case 'pick': return w.modeFirst ? 'model' : 'mode';
+    case 'load': return w.vision ? 'model' : w.picked && PICK_MODES.has(w.mode) ? 'pick' : w.modeFirst ? 'model' : 'mode'; // the "+": model, then the load
     default: return null;
   }
 }
@@ -124,9 +125,15 @@ export function next(w, ev) {
     case 'hotspot': return w.step === 'wifi-apart' ? to('hotspot') : w;
     case 'on-hotspot': return w.step === 'hotspot' ? to('wifi-list') : w;
     case 'continue': return w.step === 'connected' ? to('model') : w;
-    case 'model': return to('mode', { model: ev.id });
+    // how it runs first (modeFirst, 19.11.2026): the mode, then the model, then the devices. A model
+    // given before the mode (an old chat's, the best that fits) turns the walk back to model first.
+    case 'model':
+      if (w.modeFirst && w.mode && w.step === 'model') return PICK_MODES.has(w.mode) ? to('pick', { model: ev.id, picked: null }) : to('load', { model: ev.id, picked: null });
+      return to('mode', { model: ev.id, modeFirst: false });
     // every mode that uses devices asks which ones (8.11.2026); "this computer" goes straight to the load
-    case 'mode': return PICK_MODES.has(ev.mode) ? to('pick', { mode: ev.mode, picked: null }) : to('load', { mode: ev.mode, picked: null });
+    case 'mode':
+      if (w.modeFirst) return to('model', { mode: ev.mode, model: null, picked: null });
+      return PICK_MODES.has(ev.mode) ? to('pick', { mode: ev.mode, picked: null }) : to('load', { mode: ev.mode, picked: null });
     case 'picked': return w.step === 'pick' && ev.ids?.length && (w.mode !== 'phone' || ev.ids.length === 1) ? to('load', { picked: ev.ids }) : w;
     case 'loaded': return to('done');
     case 'load-failed': return { ...w, error: ev.error };
@@ -151,6 +158,43 @@ export function modelRows(models = [], phone = null) {
     .map((m, i) => ({ ...m, onPhone: !!phone?.holds && m.file === phone.holds, fit: fitFor(m, phone), i }))
     .sort((a, b) => rank(a) - rank(b) || a.i - b.i)
     .map(({ i, ...m }) => m);
+}
+
+// Whether a model fits the way it is to run (19.11.2026), for the model list once the mode is
+// picked: here = this computer alone; phone = the one phone; apart = every device holds a whole
+// copy, so it is about each device; split = the parts together. Memory in MB, usable shares:
+// `here` {max, now} (this computer's, max with other programs closed), `devices` [{name, mb}] (the
+// counted devices besides this computer), `phone` {name, mb} or null. A file only on this computer
+// cannot go to phones. Returns { off, tight }: off greys the model out, tight is a warning.
+export function modeFit(mode, needMb, { here = { max: 0, now: 0 }, devices = [], phone = null, localOnly = false, llama = true } = {}) {
+  const gbs = (mb) => (mb / 1024).toFixed(1);
+  const need = `needs about ${gbs(needMb)} GB`;
+  const fetchNote = 'only on this computer: phones fetch models from the internet';
+  if (mode === 'here') {
+    if (needMb > here.max) return { off: `${need}; this computer has about ${gbs(here.max)} GB for a model`, tight: null };
+    return { off: null, tight: needMb > here.now ? `more than this computer has free right now (about ${gbs(here.now)} GB): close other programs` : null };
+  }
+  if (mode === 'phone') {
+    if (localOnly) return { off: fetchNote, tight: null };
+    if (!phone) return { off: null, tight: null };
+    if (needMb > phone.mb) return { off: `${need}; ${phone.name} has about ${gbs(phone.mb)} GB for a model`, tight: null };
+    return { off: null, tight: needMb > phone.mb * 0.85 ? `tight on ${phone.name}: close other apps on it` : null };
+  }
+  if (mode === 'apart') {
+    if (localOnly) return { off: fetchNote, tight: null };
+    const all = [...(llama ? [{ name: 'this computer', mb: here.now }] : []), ...devices];
+    const fits = all.filter((d) => needMb <= d.mb);
+    if (!fits.length) return { off: `${need}; apart, every device holds the whole model, and none has that much free`, tight: null };
+    if (fits.length === all.length) return { off: null, tight: null };
+    const small = all.filter((d) => needMb > d.mb).map((d) => d.name);
+    return { off: null, tight: fits.length === 1
+      ? `only ${fits[0].name} can hold it whole: apart, the others (${small.join(', ')}) cannot answer`
+      : `${small.join(', ')} ${small.length === 1 ? 'is' : 'are'} too small for a whole copy: only ${fits.map((d) => d.name).join(', ')} answer` };
+  }
+  // split, and no mode yet: the devices together
+  const max = here.max + devices.reduce((n, d) => n + d.mb, 0), now = here.now + devices.reduce((n, d) => n + d.mb, 0);
+  if (needMb > max) return { off: `${need}; this computer and your devices have about ${gbs(max)} GB together`, tight: null };
+  return { off: null, tight: needMb > now ? `more than is free right now (about ${gbs(now)} GB together): close other programs or add a device` : null };
 }
 
 // The four ways to run it as cards; a card that cannot work says why.

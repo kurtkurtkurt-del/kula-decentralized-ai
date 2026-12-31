@@ -4,7 +4,8 @@
 // Platform-neutral, like eye.ts: no node: module.
 import type { Snapshot, SuggestAction } from './types.js';
 
-const CHANGES: readonly string[] = ['load', 'unload', 'fetch', 'cap', 'anchor', 'cancel'];
+// stop (19.11.2026, ruminate.ts): a change with no confirm and no undo
+const CHANGES: readonly string[] = ['load', 'unload', 'fetch', 'cap', 'anchor', 'cancel', 'stop'];
 const CONFIRM: readonly string[] = ['anchor', 'cancel'];
 const UNDOABLE: readonly string[] = ['load', 'unload', 'cap', 'anchor'];
 const DOES_MAX = 300;
@@ -92,6 +93,9 @@ export function changeWords(a: SuggestAction | null | undefined, snap: Snapshot 
       out = 'Cancels this night project before it starts; no undo: ask again in its chat.';
       break;
     }
+    case 'stop':
+      out = 'Stops the answer being written now; what it wrote stays on the page; no undo: ask again.';
+      break;
     default:
       return null;
   }

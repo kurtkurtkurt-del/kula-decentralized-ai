@@ -43,7 +43,7 @@
         <span class="dot" id="where-dot"></span>
         <span class="where-text" id="where-text">no model yet</span>
       </button>
-      <button type="button" class="pill owner-only" id="open-mine" title="the models already downloaded: tap one to open it">my models</button>
+      <button type="button" class="pill owner-only" id="open-mine" aria-label="my models" title="the models already downloaded: tap one to open it"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6.5 10 3.5l6 3-6 3z"/><path d="M4 10l6 3 6-3M4 13.5l6 3 6-3"/></svg><span class="mine-words">my models</span></button>
       <div class="top-right">
         <button type="button" class="pill owner-only plan-btn" id="open-project" title="plan a night project: it runs on your devices while you sleep">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M14.5 12.6A6 6 0 1 1 8.4 4.5a4.8 4.8 0 0 0 6.1 8.1z"/></svg>
@@ -55,6 +55,7 @@
         </button>
         <button type="button" class="icon" id="brain-toggle" aria-label="the brain: devices and decisions" title="the brain" aria-pressed="false">
           <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="5" cy="6" r="1.8"/><circle cx="15" cy="6" r="1.8"/><circle cx="10" cy="15" r="1.8"/><path d="M6.6 6.9 8.9 13.4M13.4 6.9l-2.3 6.5M6.8 6h6.4"/></svg>
+          <b class="brain-badge" id="brain-badge" hidden></b>
         </button>
       </div>
     </header>
@@ -425,7 +426,9 @@
 
       <section class="set-pane" data-sec="skills" role="tabpanel" aria-label="skills" hidden>
         <p class="hint">type / in the message box to use one. a skill is a short instruction the model gets with the chat; one at a time per chat.</p>
+        <input type="search" class="skill-search" id="skill-search" placeholder="search skills" aria-label="search skills" autocomplete="off">
         <ul class="skill-list" id="set-skills"></ul>
+        <p class="hint" id="skill-none" hidden>no skill matches.</p>
         <form class="skill-add" id="skill-add" autocomplete="off" novalidate>
           <h3 class="set-h" id="skill-add-h">add your own</h3>
           <label class="field"><span>name <em>the / list finds it by this</em></span><input type="text" id="skill-name" maxlength="40" placeholder="haiku"></label>

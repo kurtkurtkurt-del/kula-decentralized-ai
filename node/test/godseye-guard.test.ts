@@ -755,3 +755,38 @@ test('through the eye (E4 proof): a peer-chosen name with line breaks and U+202E
   assert.ok(card, JSON.stringify(eye.view().cards.map((c: any) => c.id)));
   assert.ok(!BANNED.test(card.title), JSON.stringify(card.title));
 });
+
+// 19.11.2026 (Fable verdict 1, DO 1): work.loops (ui/loop.ts) passes the guard; a malformed one is left out
+test('clean keeps a usable work.loops, cleans its model id like the loaded one, and drops a malformed one', () => {
+  assert.deepEqual(clean({ at: 1, work: { loops: { n: 2, at: 500, model: 'q2' } } })!.work.loops, { n: 2, at: 500, model: 'q2' });
+  // no usable time or model: null, never a guess; a count past the cap is clamped
+  assert.deepEqual(clean({ at: 1, work: { loops: { n: 1e12, at: 'soon', model: 42 } } })!.work.loops, { n: 1e9, at: null, model: null });
+  // the model id is cleaned the way the loaded model's is, so the two compare
+  const s = clean({ at: 1, work: { loaded: { model: { id: '__proto__' } }, loops: { n: 1, at: 1, model: '__proto__' } } })!;
+  assert.equal(s.work.loops!.model, s.work.loaded!.model.id);
+  assert.equal(s.work.loops!.model, stand('__proto__'));
+  for (const bad of [null, 'x', 42, [], {}, { n: 'many' }, { n: NaN, at: 1, model: 'q2' }, { at: 1, model: 'q2' }]) {
+    assert.equal('loops' in clean({ at: 1, work: { loops: bad } })!.work, false, JSON.stringify(bad));
+  }
+  assert.equal('loops' in clean({ at: 1, work: {} })!.work, false, 'absent stays absent');
+});
+
+// 19.11.2026 (ruminate.ts): work.answering passes the guard as numbers; junk is left out, null stays null
+test('clean keeps a usable work.answering (counts capped, thinkMs a day at most, reuse 0..1) and drops junk', () => {
+  const ok = { since: 1_700_000_000_000, model: 'q4', thinkWords: 700, thinkMs: 90_000, reuse: 0.31, circling: true };
+  assert.deepEqual(clean({ at: 1, work: { answering: ok } })!.work.answering, ok);
+  assert.equal(clean({ at: 1, work: { answering: null } })!.work.answering, null, 'none thinking: null stays null');
+  assert.equal('answering' in clean({ at: 1, work: {} })!.work, false, 'absent stays absent');
+  // past the caps: clamped, never dropped; circling only when it is true
+  assert.deepEqual(clean({ at: 1, work: { answering: { ...ok, thinkWords: 1e12, thinkMs: 1e12, reuse: 7, circling: 'yes' } } })!.work.answering,
+    { ...ok, thinkWords: 1e9, thinkMs: 24 * 3600_000, reuse: 1, circling: false });
+  assert.equal(clean({ at: 1, work: { answering: { ...ok, reuse: -0.5 } } })!.work.answering!.reuse, 0);
+  // the model id cleaned like the loaded one's
+  assert.equal(clean({ at: 1, work: { answering: { ...ok, model: '__proto__' } } })!.work.answering!.model, stand('__proto__'));
+  // and nothing but the six numbers and flags: a text field the engine never sends is not carried
+  assert.deepEqual(Object.keys(clean({ at: 1, work: { answering: { ...ok, text: 'some thinking' } } })!.work.answering!).sort(), ['circling', 'model', 'reuse', 'since', 'thinkMs', 'thinkWords']);
+  for (const bad of ['x', 42, [], {}, { ...ok, reuse: NaN }, { ...ok, reuse: Infinity }, { ...ok, reuse: '0.3' }, { ...ok, since: -1 }, { ...ok, since: 'now' },
+    { ...ok, model: '' }, { ...ok, model: 7 }, { ...ok, thinkWords: 'many' }, { ...ok, thinkMs: null }, { since: ok.since, model: 'q4' }]) {
+    assert.equal('answering' in clean({ at: 1, work: { answering: bad } })!.work, false, JSON.stringify(bad));
+  }
+});

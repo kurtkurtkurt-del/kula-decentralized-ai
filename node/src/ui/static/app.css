@@ -193,7 +193,10 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .think.live > summary { color: var(--gold); }
 .think-body.md { white-space: normal; }
 .think-body.md > :first-child { margin-top: 0; }
-.think-body { overscroll-behavior: contain; padding: 0 14px 12px; color: var(--mute); white-space: pre-wrap; font-size: 13.5px; line-height: 1.55; max-height: 320px; overflow-y: auto; }
+.think-body { padding: 0 14px 12px; color: var(--mute); white-space: pre-wrap; font-size: 13.5px; line-height: 1.55; max-height: 320px; overflow-y: auto; }
+/* thinking in circles (ruminate.ts): a line under the thinking box, outside it */
+.rum { margin: 6px 0 0; padding: 6px 12px; font-size: 13px; line-height: 1.45; color: var(--gold); background: color-mix(in srgb, var(--gold) 9%, transparent); border-radius: 10px; overflow-wrap: anywhere; }
+.rum .link { margin-left: 4px; font-size: 13px; }
 .meta { font-size: 12px; color: var(--meta); display: flex; gap: 10px; flex-wrap: wrap; align-items: center; font-variant-numeric: tabular-nums; }
 .meta .sep { opacity: 0.5; }
 
@@ -1020,6 +1023,8 @@ ul.wiz-steps li::before { content: "› "; color: var(--meta); }
 .bcards .bc-n { font: 11px var(--mono); color: var(--meta); }
 .bm-sel.bc { margin-top: 6px; padding-bottom: 9px; }
 .bm-sel.bc .tag { margin-left: auto; }
+/* a card to do now (weight 3): a small red "now" beside its warning/suggestion tag (19.11.2026) */
+.bm-sel.bc .tag.is-now { margin-left: 4px; color: var(--red); background: color-mix(in srgb, var(--red) 12%, transparent); font-weight: 600; }
 .bc-x { border: 0; background: none; color: var(--meta); font-size: 16px; line-height: 1; padding: 0 2px 0 4px; cursor: pointer; }
 .bc-x:hover { color: var(--words); }
 .bc-t { font-size: 15px; font-weight: 500; line-height: 1.35; margin: 6px 0 3px; overflow-wrap: anywhere; }
@@ -1089,7 +1094,25 @@ ul.wiz-steps li::before { content: "› "; color: var(--meta); }
 .pool .pool-chip { font: inherit; font-size: 12px; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--line2); background: transparent; color: var(--meta); cursor: pointer; }
 .pool .pool-chip.on { color: var(--words); background: var(--sunk); border-color: var(--line2); }
 .pool .pool-chip.here { cursor: default; }
-.pool .pool-sum { margin-left: auto; color: var(--mute); }
+.pool .pool-best { margin-left: auto; }
+.pool .pool-free-wrap { position: relative; }
+.pool .pool-free { font: inherit; font-size: 12px; display: inline-flex; align-items: center; gap: 6px; padding: 2px 11px; border-radius: 999px; border: 1px solid var(--line2); background: var(--sunk); color: var(--words); cursor: pointer; font-variant-numeric: tabular-nums; }
+.pool .pool-free b { font-weight: 600; }
+.pool .pool-free:hover, .pool .pool-free.open { border-color: var(--via-wifi, var(--line)); }
+.pool .pool-live { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: pool-live 2.4s ease-in-out infinite; }
+@keyframes pool-live { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .pool .pool-live { animation: none; } }
+.pool .pool-pop { position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; min-width: 240px; max-width: min(320px, calc(100vw - 32px)); padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line2); background: var(--card); box-shadow: var(--shadow); color: var(--words); display: grid; gap: 6px; }
+.pool .pool-pop.left { right: auto; left: 0; }
+.pool .pp-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-variant-numeric: tabular-nums; }
+.pool .pp-name { display: grid; min-width: 0; }
+.pool .pp-row > b { white-space: nowrap; flex: none; }
+.pool .pp-name small { color: var(--mute); font-size: 11px; }
+.pool .pp-total { border-top: 1px solid var(--line2); padding-top: 6px; }
+.pool .pp-note { margin: 0; color: var(--mute); font-size: 11px; }
+.pool .pp-foot { display: flex; justify-content: space-between; align-items: center; color: var(--mute); font-size: 11px; }
+.pool .pp-again { font: inherit; font-size: 14px; line-height: 1; padding: 3px 8px; border-radius: 8px; border: 1px solid var(--line2); background: transparent; color: var(--words); cursor: pointer; }
+.pool .pp-again:disabled { opacity: .4; cursor: default; }
 .model .score { font-weight: 500; font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--sunk); color: var(--words); margin-left: 4px; }
 /* start a chat has no "advanced" (17.11.2026): every choice is a step */
 .wiz-foot, #wiz-advanced { display: none !important; }
@@ -1101,3 +1124,33 @@ ul.wiz-steps li::before { content: "› "; color: var(--meta); }
 #open-mine { white-space: nowrap; flex-shrink: 0; margin-left: 6px; }
 .pool .pool-best { font: inherit; font-size: 12px; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--via-wifi, var(--line2)); background: transparent; color: var(--words); cursor: pointer; }
 .pool .pool-best:hover { background: var(--sunk); }
+
+/* the brain's badge (19.11.2026): how many cards matter most now */
+#brain-toggle { position: relative; }
+.brain-badge { position: absolute; top: 1px; right: 0; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;
+  background: var(--red); color: #fff; font: 600 10.5px/16px var(--font, inherit); text-align: center; pointer-events: none; }
+.brain-badge.pulse { animation: brain-pulse 1.2s ease-out 2; }
+@keyframes brain-pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--red) 55%, transparent); } 100% { box-shadow: 0 0 0 9px transparent; } }
+@media (prefers-reduced-motion: reduce) { .brain-badge.pulse { animation: none; } }
+/* my models: the stack icon beside its words; a narrow window shows the icon alone (like plan a
+   project), so the header keeps the brain's icon and badge on screen (T4, 19.11.2026) */
+#open-mine { display: inline-flex; align-items: center; gap: 6px; }
+#open-mine svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; flex: none; }
+@media (max-width: 560px) { #open-mine { padding: 7px 9px; margin-left: 4px; gap: 0; } #open-mine .mine-words { display: none; } #open-mine svg { width: 16px; height: 16px; } }
+
+/* my models (19.11.2026): the download running, and the × that deletes a model */
+.mine-loading { display: grid; gap: 6px; padding: 10px 12px; margin: 0 0 10px; border: 1px solid var(--line, rgba(127,127,127,.3)); border-radius: 10px; }
+.mine-loading-head { display: flex; justify-content: space-between; gap: 8px; }
+.mine-pct { font-variant-numeric: tabular-nums; font-weight: 600; }
+.mine-row { display: flex; align-items: stretch; gap: 6px; }
+.mine-row > .model { flex: 1; min-width: 0; }
+.mine-del { flex: none; width: 36px; border-radius: 8px; border: 1px solid var(--line, rgba(127,127,127,.3)); background: transparent; color: inherit; font-size: 20px; line-height: 1; cursor: pointer; }
+.mine-del:hover { color: #d33; border-color: #d33; }
+.mine-del:disabled { opacity: .4; cursor: default; }
+.mine-close { flex: none; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line, rgba(127,127,127,.3)); background: transparent; color: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
+.mine-close:hover { border-color: currentColor; }
+.mine-close:disabled { opacity: .4; cursor: default; }
+
+/* skills search (19.11.2026) */
+.skill-search { width: 100%; box-sizing: border-box; margin: 4px 0 10px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line, rgba(127,127,127,.3)); background: transparent; color: inherit; font: inherit; }
+.model .run-tag { font-weight: 600; font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); margin-left: 4px; }

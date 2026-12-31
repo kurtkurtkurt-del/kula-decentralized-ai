@@ -152,6 +152,15 @@ export interface EyeWork {
   decisions: { at: number; text: string }[];
   llama: boolean;                  // this computer can run llama.cpp itself
   photos?: { n: number; unseen: number; at: number | null };   // photos sent in chats since kula-node started; unseen: refused, nothing here sees them
+  /** answers stopped because the model wrote the same block over and over (ui/loop.ts), since kula-node
+   *  started: how many, when the last, and the model id it was (19.11.2026); a count, never the text.
+   *  absent: an engine that does not count it */
+  loops?: { n: number; at: number | null; model: string | null };
+  /** the page's answer thinking now (ui/ruminate.ts, 19.11.2026), the earliest if several: when it
+   *  started (its id for a stop), its model id, its thinking's words and ms, the share of its last
+   *  300 words that repeat word triples it already thought (0..1), and whether it goes in circles.
+   *  Numbers only, never the text. null: none is thinking; absent: an engine that does not say it */
+  answering?: { since: number; model: string; thinkWords: number; thinkMs: number; reuse: number; circling: boolean } | null;
 }
 
 export interface EyeModel {
@@ -257,7 +266,7 @@ export interface BranchEvent { at: number; text: string }
  *  a branch that throws is stopped and shown as broken, the others carry on. */
 /** What the person may do about a card (11.11.2026). The eye never does it: a tap on the card asks
  *  kula's engine to, the same way the person's own buttons do. `devices` are device ids from the snapshot.
- *  load, unload, fetch, cap, anchor and cancel are changes (accept / reject, change.ts); probe and
+ *  load, unload, fetch, cap, anchor, cancel and stop are changes (accept / reject, change.ts); probe and
  *  open only look. */
 export type SuggestAction =
   | { do: 'load'; model: string; mode: 'phone' | 'apart' | 'split' | 'here'; devices: string[]; ctx?: number; here?: false }  // here:false only with apart: this computer stays out
@@ -268,7 +277,9 @@ export type SuggestAction =
   // 17.11.2026 (DECISIONS 5): the brain's change cards, carried out only on the person's accept
   | { do: 'cap'; gb: number; from: number }          // a friend's daily GB through this anchor; from: the cap the card saw, in GB
   | { do: 'anchor'; on: true }                       // make this computer an anchor (it faces the internet): confirm first
-  | { do: 'cancel'; project: string };               // a waiting night project, by id: confirm first
+  | { do: 'cancel'; project: string }                // a waiting night project, by id: confirm first
+  // 19.11.2026 (ruminate.ts): stop the answer being written now, by when it started (work.answering.since)
+  | { do: 'stop'; answer: number };
 
 /** What an accepted card's undo carries out (17.11.2026): the change back, captured by kula's engine
  *  before the change. fetch and cancel have none. */

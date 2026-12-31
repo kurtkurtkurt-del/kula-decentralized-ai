@@ -70,6 +70,15 @@ export function notices(list, open, inCard = ['senses']) {
   return list.filter((x) => x.id !== open && !inCard.includes(x.id) && (x.state === 'look' || x.state === 'know'));
 }
 
+/** The cards the panel shows (19.11.2026): all of them when "show all" is open, else every card
+ *  to do now (weight 3), in their order, then the others in theirs up to `limit` in all. A card
+ *  to do now is never behind "show all". */
+export function shownCards(cards, open, limit = 3) {
+  if (open) return cards;
+  const now = cards.filter((c) => c.weight === 3);
+  return [...now, ...cards.filter((c) => c.weight !== 3).slice(0, Math.max(0, limit - now.length))];
+}
+
 /** The four numbers, read from the eye's stat lines; a number that is not there yet is null. */
 export function fourNumbers({ senses = '', learning = '', memory = '' } = {}) {
   const dev = /^(\d+) of (\d+)/.exec(senses);

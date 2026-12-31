@@ -8,6 +8,11 @@
 //   fetch    a catalog model at least BIGGER × the biggest one here fits this computer and is not
 //            here yet
 //   vision   photos came that nothing here could see: fetch the smallest model that sees photos
+//   loop     kula stopped an answer of the loaded model because it kept writing the same lines
+//            (ui/loop.ts, work.loops): a bigger model that fits where it runs, or a warning when
+//            none does (19.11.2026)
+//   circling the answer being written now goes in circles while thinking (ui/ruminate.ts,
+//            work.answering): a weight-3 warning with a stop, any mode, live (not held by Steady)
 // Places, fits and speeds are decide.ts's; a device limits or trust says no to is never suggested.
 // Each card holds SHOW looks before it shows and goes HIDE looks after, with SLACK to stay.
 // Notes: when photos last came, and when one could not be seen (the engine's counts restart with it).
@@ -18,17 +23,38 @@ import { seatedIds } from './planner.js';
 export const BIGGER = 1.3;          // a model this much bigger (memory) is worth the change
 export const PHOTOS_RECENT = 7 * 24 * 3600_000;   // photos within this long ago count as used
 const DROP = 0.75;                  // memory must have dropped under this share of what it was at load
+export const LOOP_RECENT = 24 * 3600_000;   // a loop within this long ago still counts
 
-interface Notes { v: 1; photoAt: number | null; unseenAt: number | null }
+interface Notes { v: 1; photoAt: number | null; unseenAt: number | null; loopAt?: number | null; loopModel?: string | null; loopN?: number }
 const sane = (x: unknown): Notes => {
   const n = x as Partial<Notes> | null;
   const t = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
-  return { v: 1, photoAt: t(n?.photoAt), unseenAt: t(n?.unseenAt) };
+  const lm = typeof n?.loopModel === 'string' && n.loopModel.length <= 200 ? n.loopModel : null;
+  const ln = typeof n?.loopN === 'number' && Number.isInteger(n.loopN) && n.loopN >= 0 && n.loopN < 1e6 ? n.loopN : 0;
+  return { v: 1, photoAt: t(n?.photoAt), unseenAt: t(n?.unseenAt), loopAt: t(n?.loopAt), loopModel: lm, loopN: ln };
 };
 
 const bySize = (a: EyeModel, b: EyeModel) => b.needMb - a.needMb;
 /** a load on this computer of a model not here downloads it first (kula's engine): say so and how big */
 const fetchedFirst = (m: EyeModel, seats: Seat[]) => (!m.here && seats.some((x) => x.local) ? `it is fetched first (${gb1(m.size / 1048576)})` : null);
+
+/** circling (ui/ruminate.ts, work.answering): the answer being written now goes in circles while it
+ *  thinks. Any mode (a split too), on the first look that says so, gone on the first that does not;
+ *  a warning with a stop, never an automatic one. Numbers and the model's name only. */
+export function circlingCards(s: Snapshot): Suggestion[] {
+  const a = s.work.answering;
+  if (!a || !a.circling) return [];
+  const L = s.work.loaded;
+  const name = L && (L.model.id === a.model || L.model.file === a.model) && L.model.name ? L.model.name : modelOf(s, a.model)?.name ?? a.model;
+  const min = Math.round(a.thinkMs / 60_000);
+  const mins = min < 1 ? 'less than a minute' : min === 1 ? 'a minute' : `${min} minutes`;
+  return [{
+    id: cardId('models', 'circling', a.model), kind: 'warn', weight: 3, label: 'stop',
+    action: { do: 'stop', answer: a.since },
+    title: `${name} is going in circles while thinking`,
+    why: `it has thought for ${mins}, ${a.thinkWords} words, and about ${Math.round(a.reuse * 100)}% of its last 300 words repeat what it already thought. stop and ask again, or let it go on: it may still answer.`,
+  }];
+}
 
 export function create(ctx: BranchCtx): Branch {
   const notes = sane(ctx.load<unknown>(null));
@@ -86,6 +112,27 @@ export function create(ctx: BranchCtx): Branch {
             why: `it needs about ${gb1(big.needMb)} (${cur.name} ${gb1(cur.needMb)}); ${seats.map((x) => `${seatName(s, x)} offers ${gb1(x.capMb)}`).join(', ')}. a bigger model usually answers better.${slower}${fetch ? ` ${fetch}.` : ''}`,
           });
         }
+      }
+      // loop: kula stopped an answer of this model because it kept repeating itself
+      if (cur && notes.loopAt != null && s.at - notes.loopAt <= LOOP_RECENT && (notes.loopModel === cur.id || notes.loopModel === L.model.id || notes.loopModel === L.model.file)) {
+        // a real step up (BIGGER × its memory) that fits every place it runs on; one already here
+        // first (no download for a fix), the smallest such; else the smallest that fits (models is biggest first)
+        const fit = seats?.length ? models.filter((m) => m.id !== cur.id && m.needMb >= cur.needMb * BIGGER && seats.every((x) => (L.mode === 'apart' ? canApart(x, m, slack) : canAlone(x, m, slack)))) : [];
+        const fitHere = fit.filter((m) => m.here);
+        const up = fitHere[fitHere.length - 1] ?? fit[fit.length - 1] ?? null;
+        const times = (notes.loopN ?? 0) > 1 ? `${notes.loopN} times` : 'once';
+        // the same load as a bigger card would offer: the loop card says it (and a reject holds it)
+        if (up) { const dup = out.findIndex((c) => c.id === cardId('models', 'bigger', up.id)); if (dup >= 0) out.splice(dup, 1); }
+        out.push(up && seats ? {
+          id: cardId('models', 'loop', up.id), kind: 'suggest', weight: 3, label: 'load',
+          action: loadAction(up, L.mode as Place['mode'], seats),
+          title: `${cur.name} got stuck repeating itself: load ${up.name}`,
+          why: `kula stopped ${times} an answer of ${cur.name} that kept writing the same lines over and over. small models do this, mostly while thinking; ${up.name} (${gb1(up.needMb)}) fits where it runs now and gets stuck less.${fetchedFirst(up, seats) ? ` ${fetchedFirst(up, seats)}.` : ''}`,
+        } : {
+          id: cardId('models', 'loop', cur.id), kind: 'warn', weight: 2, action: null,
+          title: `${cur.name} got stuck repeating itself`,
+          why: `kula stopped ${times} an answer of ${cur.name} that kept writing the same lines over and over. no bigger model fits where it runs now: ask again, or add a device so a bigger one fits.`,
+        });
       }
       // tight: memory dropped since the load and it no longer fits a place it runs on
       if (cur && base) {
@@ -153,13 +200,21 @@ export function create(ctx: BranchCtx): Branch {
         before = { n: p.n, unseen: p.unseen };
         if (changed) ctx.save(notes);
       }
+      // loops: the engine's count since it started; a rise is a loop stopped now
+      const lp = now.work.loops;
+      if (lp && lp.at != null && (notes.loopAt == null || lp.at > notes.loopAt)) {
+        notes.loopN = notes.loopModel === lp.model && notes.loopAt != null && lp.at - notes.loopAt <= LOOP_RECENT ? (notes.loopN ?? 0) + 1 : 1;
+        notes.loopAt = lp.at; notes.loopModel = lp.model;
+        ctx.save(notes);
+      }
       f = field(now, ctx);
       // each place's memory when the model loaded: the first look with it
       const L = now.work.loaded;
       const key = L ? `${L.model.file}|${L.mode}|${L.since}` : null;
       if (!key) base = null;
       else if (base?.key !== key) base = { key, ram: new Map(f.seats.filter((x) => seatedIds(now).has(x.id)).map((x) => [x.id, x.ramMb])) };
-      shown = steady.step(cards(now, f, true), cards(now, f, false));
+      // circling is live: outside Steady (it shows on the first look and goes on the first without it)
+      shown = [...circlingCards(now), ...steady.step(cards(now, f, true), cards(now, f, false))];
     },
     view(): BranchView {
       const s = snap;

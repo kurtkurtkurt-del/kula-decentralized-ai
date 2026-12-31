@@ -272,6 +272,11 @@ export async function startApiServer(opts: ApiOptions): Promise<ApiServer> {
           max_tokens: Number(body.maxTokens) > 0 ? Number(body.maxTokens) : 512,
           temperature: body.temperature ?? 0.7,
           top_p: body.topP ?? 0.95,
+          // the same guard against repeating as the phone's worker (KulaLlamaModule.kt: top_k 40,
+          // min_p 0.05, repeat_penalty 1.1); llama-server's own defaults leave repetition unchecked
+          top_k: 40,
+          min_p: 0.05,
+          repeat_penalty: 1.1,
           cache_prompt: !body.reset,
         }),
       });
