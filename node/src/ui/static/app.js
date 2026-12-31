@@ -1226,6 +1226,8 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.stream
 
 // ---------- top bar, empty state, brain
 
+// where a loaded model runs: every device that holds a part of it, not only the one that answers
+const ranOn = (l) => (l.parts?.length ? l.parts : l.devices).map((d) => d.name).join(', ');
 function whereText() {
   const st = S.status;
   const box = $('where-text');
@@ -1241,20 +1243,25 @@ function whereText() {
   if (st?.loaded) {
     const l = st.loaded;
     dot.classList.add(l.devices.some((d) => d.busy) ? 'busy' : 'ok');
-    const names = (l.parts?.length ? l.parts : l.devices).map((d) => d.name).join(', ') || '—';
-    box.append(el('b', '', l.model.name), ` on ${names} · ${l.mode === 'phone' ? 'phone' : l.mode}`);
+    const names = ranOn(l) || '—';
+    box.append(el('b', '', l.model.name), ` on ${names} · ${l.mode === 'phone' ? 'one device' : l.mode}`);
     return;
   }
   $('where').classList.add('nomodel');
   box.append('no model yet · ', el('b', '', 'start a chat'));
 }
 
+let emptySig = null;
 function updateEmpty() {
   const sub = $('empty-sub');
-  sub.replaceChildren();
   const l = S.status?.loaded;
+  // drawn only when it says something else: a redraw between press and release lost the click on its link
+  const sig = JSON.stringify([l && [l.model.name, l.mode, ranOn(l), l.devices.map((d) => d.local)], isGuest()]);
+  if (sig === emptySig && sub.childNodes.length) return;
+  emptySig = sig;
+  sub.replaceChildren();
   if (l) {
-    const names = l.devices.map((d) => d.name).join(', ');
+    const names = ranOn(l);
     sub.textContent = l.mode === 'phone' || (l.devices.length && l.devices.every((d) => !d.local))
       ? `${l.model.name} runs on ${names}.${isGuest() ? '' : ' this computer only carries the words.'}`
       : `${l.model.name} runs on ${names}.`;
@@ -2769,7 +2776,7 @@ function renderLoadState() {
   $('unload').hidden = !st?.loaded || loading;
   if (!loadRun) {
     if (st?.loading) { setProgress(null); loadMsg(`${st.loading.model}: ${st.loading.line}`); }
-    else if (st?.loaded && !$('load-msg').classList.contains('bad')) { $('load-progress').hidden = true; loadMsg(`${st.loaded.model.name} is ready on ${st.loaded.devices.map((d) => d.name).join(', ')}.`, 'ok'); }
+    else if (st?.loaded && !$('load-msg').classList.contains('bad')) { $('load-progress').hidden = true; loadMsg(`${st.loaded.model.name} is ready on ${ranOn(st.loaded)}.`, 'ok'); }
   }
 }
 function loadMsg(text, kind = '') { const m = $('load-msg'); m.textContent = text; m.className = `msg ${kind}`; }
@@ -2845,7 +2852,7 @@ async function runLoad(body, show) {
     }
     if (!ok) throw new Error('the load ended without an answer');
     show.progress(1);
-    show.msg(`${S.status.loaded.model.name} is ready on ${S.status.loaded.devices.map((d) => d.name).join(', ')}.`, 'ok');
+    show.msg(`${S.status.loaded.model.name} is ready on ${ranOn(S.status.loaded)}.`, 'ok');
     return true;
   } catch (e) {
     show.progress(false);
@@ -3474,7 +3481,7 @@ const VIEWS = {
     const loadedNote = () => {
       if (!l) return null;
       const n = el('p', 'hint');
-      n.append(`${l.model.name} is loaded on ${l.devices.map((d) => d.name).join(', ')}. `);
+      n.append(`${l.model.name} is loaded on ${ranOn(l)}. `);
       n.appendChild(btn('unload', 'link', async () => { await postJson('unload').catch((e) => toast(e.message)); await refreshStatus(); renderWiz(true); }));
       return n;
     };
@@ -3668,7 +3675,7 @@ const VIEWS = {
       choice('this computer', 'the model runs here alone', () => go({ type: 'where', where: 'here' })),
       choice('a network', n ? `together with your devices: ${n} answer${n === 1 ? 's' : ''} now` : 'together with your other devices, for models too big for this computer', () => go({ type: 'where', where: 'net' })),
     );
-    return [q('where should it run?'), ...(l ? [para(`${l.model.name} is loaded on ${l.devices.map((d) => d.name).join(', ')}. it closes when a new one loads.`, 'hint')] : []), box];
+    return [q('where should it run?'), ...(l ? [para(`${l.model.name} is loaded on ${ranOn(l)}. it closes when a new one loads.`, 'hint')] : []), box];
   },
 
   range: () => {

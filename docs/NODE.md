@@ -326,6 +326,7 @@ assumption, in split mode, of a few milliseconds per hop.
 cd node && npm test      # node --test, localhost only, never fetches llama.cpp
 cd node && npm run alive # two copies of kula here, the real llama.cpp and a small model: pair, split, ask,
                          # close one, ask again; one line at the end (about half a minute)
+cd node && npm run exam -- <model.gguf>   # 30 short questions (15 Turkish, 15 English), checked by program
 ```
 
 `gate.test.ts`, `gate-tls.test.ts`, `api.test.ts`, `conformance.test.ts` (the SSE shapes

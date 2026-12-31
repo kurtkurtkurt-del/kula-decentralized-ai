@@ -215,13 +215,13 @@ export function modeCards({ model = null, phone = null, peers = [], llama = fals
   const setup = 'needs llama.cpp on this computer: run kula-node setup';
   const reachable = peers.filter((p) => p.reach?.ok);
   const cards = [
-    { mode: 'phone', title: 'on the phone', sub: phone ? `${phone.name} runs it; this computer only carries the words` : 'one phone runs it', recommended: true,
+    { mode: 'phone', title: phone?.kind === 'pc' ? 'on the other computer' : 'on the phone', sub: phone ? `${phone.name} runs it; this computer only carries the words` : 'one phone runs it', recommended: true,
       why: !phone ? 'connect a phone first' : localOnly ? fetchNote : null },
     { mode: 'here', title: 'this computer', sub: 'only this computer runs it; no phone needed',
       why: !llama ? setup : null },
     { mode: 'apart', title: 'both, apart', sub: 'each its own copy; the fastest free one answers',
       why: !phone ? 'connect a phone first' : localOnly ? fetchNote : !llama && reachable.length < 2 ? `${setup}, or connect a second phone` : null },
-    { mode: 'split', title: 'split', sub: 'one model spread over this computer and the phone',
+    { mode: 'split', title: 'split', sub: 'one model spread over this computer and your devices',
       why: !llama ? setup : !phone ? 'connect a phone first' : phone.far ? 'split needs the phone nearby, not through a relay' : null },
   ];
   return cards.map((c) => ({ ...c, disabled: !!c.why }));

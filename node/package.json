@@ -15,6 +15,7 @@
     "build": "tsc -p tsconfig.json",
     "test": "node tools/test.mjs",
     "alive": "node tools/alive.mjs",
+    "exam": "node tools/exam.mjs",
     "dev": "tsx src/bin/kula-node.ts",
     "pack:bin": "node tools/pack.mjs",
     "pack:drafts": "node tools/release-files.mjs --drafts"
