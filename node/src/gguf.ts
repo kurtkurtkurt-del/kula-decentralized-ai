@@ -34,6 +34,12 @@ export function bytesPerParamOf(quant: string): number {
   return 0.55;
 }
 
+// A friend's device can name the file this computer reads (POST /prepare), so a header does not
+// decide how much memory or time it takes. Real ones: a few thousand tensors, tens of MB.
+export const HEADER_MAX = 256 * 1024 * 1024;
+export const TENSORS_MAX = 100_000;
+export const KEYS_MAX = 100_000;
+
 class Cursor {
   private buf = Buffer.alloc(0);
   private at = 0;      // position in buf
@@ -41,6 +47,7 @@ class Cursor {
   constructor(private fd: number) {}
   private need(n: number): void {
     if (this.buf.length - this.at >= n) return;
+    if (!(this.pos() + n <= HEADER_MAX)) throw new Error('gguf: header too large');
     const rest = this.buf.subarray(this.at);
     const chunk = Buffer.alloc(Math.max(n, 1 << 20));
     const got = fs.readSync(this.fd, chunk, 0, chunk.length, this.filePos);
@@ -52,7 +59,15 @@ class Cursor {
   u8() { this.need(1); return this.buf.readUInt8(this.at++); }
   u32() { this.need(4); const v = this.buf.readUInt32LE(this.at); this.at += 4; return v; }
   u64() { this.need(8); const v = Number(this.buf.readBigUInt64LE(this.at)); this.at += 8; return v; }
-  skip(n: number) { this.need(n); this.at += n; }
+  /** Past `n` bytes without reading them into memory. */
+  skip(n: number) {
+    const have = this.buf.length - this.at;
+    if (n <= have) { this.at += n; return; }
+    const to = this.filePos + (n - have);
+    if (!(to <= HEADER_MAX)) throw new Error('gguf: header too large');
+    if (to > fs.fstatSync(this.fd).size) throw new Error('gguf: truncated');
+    this.buf = Buffer.alloc(0); this.at = 0; this.filePos = to;
+  }
   /** The file offset of the next byte to read. */
   pos() { return this.filePos - (this.buf.length - this.at); }
   str() { const n = this.u64(); if (n > 1 << 24) throw new Error('gguf: string too long'); this.need(n); const s = this.buf.toString('utf8', this.at, this.at + n); this.at += n; return s; }
@@ -80,13 +95,75 @@ export function readGgufMeta(file: string): Record<string, number | string | boo
   return readGguf(file, false).meta;
 }
 
-export type GgufTensor = { name: string; offset: number; bytes: number };
+// ggml type -> [block size, bytes per block], ported from ggml.c type_traits (llama.cpp b11157,
+// ggml/src/ggml.c; the block structs' sizes from ggml/src/ggml-common.h static_asserts). Types
+// removed from ggml (4, 5, 31-33, 36-38) are absent: a tensor of one has no exact size here.
+export const GGML_TYPE_SIZE: Readonly<Record<number, readonly [number, number]>> = {
+  0: [1, 4],      // F32
+  1: [1, 2],      // F16
+  2: [32, 18],    // Q4_0
+  3: [32, 20],    // Q4_1
+  6: [32, 22],    // Q5_0
+  7: [32, 24],    // Q5_1
+  8: [32, 34],    // Q8_0
+  9: [32, 36],    // Q8_1
+  10: [256, 84],  // Q2_K
+  11: [256, 110], // Q3_K
+  12: [256, 144], // Q4_K
+  13: [256, 176], // Q5_K
+  14: [256, 210], // Q6_K
+  15: [256, 292], // Q8_K
+  16: [256, 66],  // IQ2_XXS
+  17: [256, 74],  // IQ2_XS
+  18: [256, 98],  // IQ3_XXS
+  19: [256, 50],  // IQ1_S
+  20: [32, 18],   // IQ4_NL
+  21: [256, 110], // IQ3_S
+  22: [256, 82],  // IQ2_S
+  23: [256, 136], // IQ4_XS
+  24: [1, 1],     // I8
+  25: [1, 2],     // I16
+  26: [1, 4],     // I32
+  27: [1, 8],     // I64
+  28: [1, 8],     // F64
+  29: [256, 56],  // IQ1_M
+  30: [1, 2],     // BF16
+  34: [256, 54],  // TQ1_0
+  35: [256, 66],  // TQ2_0
+  39: [32, 17],   // MXFP4
+  40: [64, 36],   // NVFP4
+  41: [128, 18],  // Q1_0
+  42: [64, 18],   // Q2_0
+};
 
 /**
- * The metadata and, with `tensors`, the tensor table: each tensor's name and its bytes in the
- * file (the distance to the next tensor's data, the last one to the end of the file).
+ * ggml_nbytes of a contiguous tensor (ggml.c): ne0 / block × block bytes × the other dims.
+ * Null for a type this table does not know or a first dim that is not whole blocks.
  */
-export function readGguf(file: string, tensors = true): { meta: Record<string, number | string | boolean>; tensors: GgufTensor[] } {
+export function ggmlNbytes(type: number, dims: number[]): number | null {
+  const t = GGML_TYPE_SIZE[type];
+  if (!t) return null;
+  const [blck, size] = t;
+  if (dims.some((d) => d <= 0)) return 0;
+  const ne0 = dims[0] ?? 1;
+  if (ne0 % blck !== 0) return null;
+  let n = (ne0 / blck) * size;
+  for (let i = 1; i < dims.length; i++) n *= dims[i];
+  return Number.isSafeInteger(n) ? n : null;
+}
+
+// bytes: the distance to the next tensor's data (the last one: to the end of the file), padding
+// included. exact: the tensor's own byte count (ggml_nbytes, what llama.cpp sets and hashes),
+// or null when it cannot be sized, or when the self-check fails: the count padded to the file's
+// alignment must equal that distance (the last tensor: fit within it).
+export type GgufTensor = { name: string; offset: number; bytes: number; dims: number[]; type: number; exact: number | null };
+
+/**
+ * The metadata and, with `tensors`, the tensor table: each tensor's name, shape, ggml type,
+ * offset (from the start of the data section), its bytes in the file and its exact byte count.
+ * `dataStart` is the file offset of the data section and `align` its alignment.
+ */
+export function readGguf(file: string, tensors = true): { meta: Record<string, number | string | boolean>; tensors: GgufTensor[]; dataStart: number; align: number } {
   const fd = fs.openSync(file, 'r');
   try {
     const c = new Cursor(fd);
@@ -95,6 +172,7 @@ export function readGguf(file: string, tensors = true): { meta: Record<string, n
     if (version < 2) throw new Error(`gguf v${version}`);
     const tensorCount = c.u64();
     const kvCount = c.u64();
+    if (tensorCount > TENSORS_MAX || kvCount > KEYS_MAX) throw new Error('gguf: too many tensors or keys');
     const out: Record<string, number | string | boolean> = {};
     for (let i = 0; i < kvCount; i++) {
       const key = c.str();
@@ -107,21 +185,32 @@ export function readGguf(file: string, tensors = true): { meta: Record<string, n
         out[key] = n;
       } else out[key] = c.scalar(type);
     }
-    if (!tensors) return { meta: out, tensors: [] };
-    const list: { name: string; offset: number }[] = [];
+    const align = typeof out['general.alignment'] === 'number' && out['general.alignment'] > 0 ? (out['general.alignment'] as number) : 32;
+    if (!tensors) return { meta: out, tensors: [], dataStart: 0, align };
+    const list: { name: string; offset: number; dims: number[]; type: number }[] = [];
     for (let i = 0; i < tensorCount; i++) {
       const name = c.str();
-      const dims = c.u32();
-      if (dims > 8) throw new Error('gguf: tensor dims');
-      c.skip(8 * dims); // the shape
-      c.u32();          // the ggml type
-      list.push({ name, offset: c.u64() });
+      const n = c.u32();
+      if (n > 8) throw new Error('gguf: tensor dims');
+      const dims: number[] = [];
+      for (let j = 0; j < n; j++) dims.push(c.u64());
+      const type = c.u32();
+      list.push({ name, dims, type, offset: c.u64() });
     }
-    const align = typeof out['general.alignment'] === 'number' && out['general.alignment'] > 0 ? (out['general.alignment'] as number) : 32;
     const dataStart = Math.ceil(c.pos() / align) * align;
     const end = fs.fstatSync(fd).size - dataStart;
     const sorted = [...list].sort((a, b) => a.offset - b.offset);
-    return { meta: out, tensors: sorted.map((t, i) => ({ ...t, bytes: Math.max(0, (sorted[i + 1]?.offset ?? end) - t.offset) })) };
+    const pad = (n: number) => Math.ceil(n / align) * align;
+    return {
+      meta: out, dataStart, align,
+      tensors: sorted.map((t, i) => {
+        const last = i + 1 === sorted.length;
+        const bytes = Math.max(0, (sorted[i + 1]?.offset ?? end) - t.offset);
+        const nb = ggmlNbytes(t.type, t.dims);
+        const fits = nb !== null && (pad(nb) === bytes || (last && nb <= bytes));
+        return { name: t.name, offset: t.offset, bytes, dims: t.dims, type: t.type, exact: fits ? nb : null };
+      }),
+    };
   } finally {
     fs.closeSync(fd);
   }
@@ -142,7 +231,7 @@ export function guessShape(sizeBytes: number, quant = '?'): GgufShape {
  * ffn_down_exps, ffn_gate_up_exps); shared experts and attention are not; a token reads the rest
  * whole and `used` of `count` experts. Null for a dense model or a table without experts.
  */
-export function activeShareOf(tensors: GgufTensor[], count: number, used: number): number | null {
+export function activeShareOf(tensors: Pick<GgufTensor, 'name' | 'bytes'>[], count: number, used: number): number | null {
   if (!(count > 1) || !(used > 0) || used >= count) return null;
   const total = tensors.reduce((a, t) => a + t.bytes, 0);
   const experts = tensors.filter((t) => /_exps\./.test(t.name)).reduce((a, t) => a + t.bytes, 0);

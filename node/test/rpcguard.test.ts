@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
-import { RpcGuard, RpcRefused, graphProblem, RPC_CMD, RPC_TENSOR_BYTES, RPC_TENSOR_OP_AT, RPC_CAPS_BYTES, GGML_OP_COUNT, GGML_CUSTOM_OPS } from '../src/rpcguard.ts';
+import { RpcGuard, RpcRefused, graphProblem, RPC_CMD, RPC_TENSOR_BYTES, RPC_TENSOR_OP_AT, RPC_CAPS_BYTES, RPC_CACHE_FLAG_AT, GGML_OP_COUNT, GGML_CUSTOM_OPS } from '../src/rpcguard.ts';
 import { startGateServer, Tunnel, type GateEvent } from '../src/gate.ts';
 
 const msg = (cmd: number, body: Buffer = Buffer.alloc(0)): Buffer => {
@@ -48,16 +48,59 @@ function run(input: Buffer, step: number): Promise<{ out: Buffer; err: Error | n
   });
 }
 
-test('legitimate traffic passes unchanged, only HELLO caps zeroed, at any chunk size', async () => {
+test('legitimate traffic passes unchanged, only HELLO caps and SET_TENSOR\'s cache_flag zeroed, at any chunk size', async () => {
   const big = randomBytes(300_000);
   const input = Buffer.concat([hello(), msg(15), msg(6, big), graph([0, 1, 26, 91, 96, 100]), msg(16, Buffer.alloc(4)), msg(17, Buffer.alloc(40))]);
   const want = Buffer.from(input);
   want.fill(0, 9, 9 + RPC_CAPS_BYTES);
+  // the SET_TENSOR (6) after HELLO and DEVICE_COUNT (15): its cache_flag byte, 296 into the body
+  want[9 + RPC_CAPS_BYTES + 9 + 9 + RPC_CACHE_FLAG_AT] = 0;
   for (const step of [1, 3, 9, 296, 4096, input.length]) {
     const r = await run(input, step);
     assert.equal(r.err, null, `step ${step}: ${r.err?.message}`);
     assert.ok(r.out.equals(want), `step ${step}: output differs`);
   }
+});
+
+// | rpc_tensor (296) | cache_flag (1) | offset (u64) | data |, as serialize_set_tensor writes it
+const setTensor = (flag: number, data: Buffer, cmd: number = RPC_CMD.SET_TENSOR): Buffer => {
+  const t = randomBytes(RPC_TENSOR_BYTES);
+  const off = Buffer.alloc(8); off.writeBigUInt64LE(123n);
+  return msg(cmd, Buffer.concat([t, Buffer.from([flag]), off, data]));
+};
+
+test('SET_TENSOR\'s cache_flag is zeroed wherever the chunks cut it; every other byte, and the input, stay', async () => {
+  const frames = [
+    hello(),
+    setTensor(1, randomBytes(70_000)),
+    msg(15),
+    setTensor(1, Buffer.alloc(0)),            // the flag is the body's last but 8 bytes
+    setTensor(0, randomBytes(1000)),           // already zero
+    setTensor(0xff, randomBytes(5)),
+    setTensor(1, randomBytes(2000), 7),        // SET_TENSOR_HASH: another layout, untouched
+    msg(RPC_CMD.SET_TENSOR, Buffer.alloc(RPC_CACHE_FLAG_AT, 1)), // too short to carry a flag: untouched
+    graph([1, 2]),
+    setTensor(1, randomBytes(300)),
+  ];
+  const input = Buffer.concat(frames);
+  const copy = Buffer.from(input);
+  const want = Buffer.from(input);
+  want.fill(0, 9, 9 + RPC_CAPS_BYTES);
+  const flags: number[] = [];
+  let at = 0;
+  for (const f of frames) {
+    if (f[0] === RPC_CMD.SET_TENSOR && f.length > 9 + RPC_CACHE_FLAG_AT) { want[at + 9 + RPC_CACHE_FLAG_AT] = 0; flags.push(at + 9 + RPC_CACHE_FLAG_AT); }
+    at += f.length;
+  }
+  assert.equal(flags.length, 5);
+  for (const step of [1, 2, 9, 296, 297, 305, 306, 4096, 65_536, input.length]) {
+    const r = await run(input, step);
+    assert.equal(r.err, null, `step ${step}: ${r.err?.message}`);
+    assert.equal(r.out.length, input.length);
+    for (const p of flags) assert.equal(r.out[p], 0, `step ${step}: flag at ${p}`);
+    assert.ok(r.out.equals(want), `step ${step}: some other byte differs`);
+  }
+  assert.ok(input.equals(copy), 'the caller\'s buffers are not written to');
 });
 
 test('a graph with a custom op or an op past the enum is cut', async () => {
@@ -103,6 +146,9 @@ test('the guard\'s numbers match llama.cpp\'s source', { skip: haveSrc ? false :
   const rpc = fs.readFileSync(`${SRC}src/ggml-rpc/ggml-rpc.cpp`, 'utf8');
   const cmds = enumNames(rpc, /enum rpc_cmd \{/);
   assert.equal(cmds.indexOf('RPC_CMD_GRAPH_COMPUTE'), RPC_CMD.GRAPH_COMPUTE);
+  assert.equal(cmds.indexOf('RPC_CMD_SET_TENSOR'), RPC_CMD.SET_TENSOR);
+  // the set_tensor layout the guard zeroes the flag of (the flag right after the 296-byte rpc_tensor)
+  assert.match(rpc, /serialization format: \| rpc_tensor \| cache_flag \(1 byte\) \| offset \(8 bytes\) \| data \(size bytes\) \|/);
   assert.equal(cmds.indexOf('RPC_CMD_HELLO'), RPC_CMD.HELLO);
   assert.equal(cmds.indexOf('RPC_CMD_NONE'), RPC_CMD.LAST + 1);
   const ops = enumNames(fs.readFileSync(`${SRC}include/ggml.h`, 'utf8'), /enum ggml_op \{/);
@@ -142,6 +188,13 @@ test('the gate with rpcGuard: a good stream reaches the target, a code op closes
     await new Promise((r) => setTimeout(r, 100));
     assert.ok(seen.length <= 9 + RPC_CAPS_BYTES, `${seen.length} bytes reached the target`);
     assert.ok(events.some((e) => e.type === 'reject' && /rpc guard: op 95/.test(e.reason)), 'the refusal is an event');
+    // a SET_TENSOR asking the server to save a cache file reaches it with the flag zeroed
+    seen = Buffer.alloc(0);
+    const set = setTensor(1, randomBytes(5000));
+    await send(Buffer.concat([hello(), set]));
+    const wantSet = Buffer.concat([hello(Buffer.alloc(RPC_CAPS_BYTES)), set]);
+    wantSet[9 + RPC_CAPS_BYTES + 9 + RPC_CACHE_FLAG_AT] = 0;
+    assert.ok(seen.equals(wantSet), 'the set_tensor arrived with cache_flag 0, the rest as sent');
   } finally {
     await tunnel.close();
     await gate.close();

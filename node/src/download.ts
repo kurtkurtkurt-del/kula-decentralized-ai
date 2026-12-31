@@ -123,12 +123,12 @@ export async function download(url: string, dest: string, onProgress?: Progress,
   fs.renameSync(part, dest);
 }
 
-export function sha256Of(file: string, onProgress?: Progress): Promise<string> {
+export function sha256Of(file: string, onProgress?: Progress, signal?: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
     const total = fs.statSync(file).size;
     let got = 0;
     const h = createHash('sha256');
-    fs.createReadStream(file)
+    fs.createReadStream(file, signal ? { signal } : {})
       .on('data', (d: string | Buffer) => { h.update(d); got += d.length; onProgress?.(got, total); })
       .on('end', () => resolve(h.digest('hex')))
       .on('error', reject);

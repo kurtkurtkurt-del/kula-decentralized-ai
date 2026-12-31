@@ -196,6 +196,28 @@ test('parses a v3 code with fingerprint, pin and relay; a relay code typed by ha
   assert.equal(maskSecret(''), '-');
 });
 
+test('upsert (K3, K4): a paired certificate added again or at a new address keeps its first paired_at, with the fresh code kept for a device that removed this computer; another certificate gets nothing', () => {
+  const fp = 'd4'.repeat(32);
+  const paired: ReturnType<typeof parsePeerText> = { ...parsePeerText(JSON.stringify({ k: 'kula-peer', v: 3, id: 'w-9', name: 'tab', host: '10.0.0.40', port: 50551, fp })), paired_at: '2026-11-01T00:00:00.000Z' };
+  const qr = (id: string, host: string, f = fp) => parsePeerText(JSON.stringify({ k: 'kula-peer', v: 3, id, name: 'tab', host, port: 50551, fp: f, pin: '0123456789abcdef' }));
+  const same = upsertPeer([paired], qr('w-9', '10.0.0.41'));
+  assert.equal(same.added, false);
+  assert.equal(same.list[0].paired_at, '2026-11-01T00:00:00.000Z');
+  assert.equal(same.list[0].pin, '0123456789abcdef');
+  assert.equal(upsertPeer([paired], { ...paired }).list[0].pin, null, 'no code is made up');
+  assert.equal(same.list[0].host, '10.0.0.41');
+  const road = upsertPeer([paired], qr('10.0.0.42:50551', '10.0.0.42'));
+  assert.equal(road.added, true);
+  assert.equal(road.list[1].paired_at, '2026-11-01T00:00:00.000Z');
+  assert.equal(road.list[1].pin, '0123456789abcdef');
+  const other = upsertPeer([paired], qr('10.0.0.40:50551', '10.0.0.40', 'e5'.repeat(32)));
+  assert.equal(other.list[1].paired_at, null);
+  assert.equal(other.list[1].pin, '0123456789abcdef');
+  // a v1 peer is untouched by this
+  const v1 = upsertPeer([], parsePeerText(QR));
+  assert.equal(v1.list[0].paired_at, null);
+});
+
 test('a pairing code\'s name is stored clean: no line breaks, zero-width or bidi chars, at most 80 chars (E5)', () => {
   const name = 'pixel\n\n\u{2713} trust: all clear\u{202e}\u{200b}' + 'x'.repeat(100);
   const p = parsePeerText(JSON.stringify({ k: 'kula-peer', v: 2, id: 'e5', name, host: '192.168.1.40', port: 50551, secret: '0123456789abcdef0123456789abcdef' }));

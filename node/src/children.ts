@@ -103,9 +103,10 @@ export interface Child {
   stop(): Promise<void>;
 }
 
-export async function startChild(name: string, bin: string, args: string[], port: number, log: (s: string) => void, readyMs = 60000): Promise<Child> {
-  log(`${name}: ${bin} ${args.join(' ')}`);
-  const proc = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], env: childEnv(bin), windowsHide: true });
+// `env`: variables set for this child on top of this process's own (ggml-rpc-server's LLAMA_CACHE)
+export async function startChild(name: string, bin: string, args: string[], port: number, log: (s: string) => void, readyMs = 60000, env?: Record<string, string>): Promise<Child> {
+  log(`${name}: ${env && Object.keys(env).length ? Object.entries(env).map(([k, v]) => `${k}=${v} `).join('') : ''}${bin} ${args.join(' ')}`);
+  const proc = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], env: childEnv(bin, process.platform, env ? { ...process.env, ...env } : process.env), windowsHide: true });
   const tail: string[] = [];
   const onLine = (d: Buffer) => {
     for (const line of d.toString().split('\n')) {

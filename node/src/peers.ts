@@ -14,6 +14,7 @@ import type { GateIdentity } from './tls.js';
 import { home } from './paths.js';
 import { groupOf, groupPeers } from './ui/devices.js';
 import { cleanName } from './godseye/branches/guard.js';
+import { tidyBook, writeBookFile } from './peerbook.js';
 
 export type PeerKind = 'phone' | 'tablet' | 'pc';
 
@@ -82,6 +83,9 @@ export interface Peer {
   // the person answers on this computer's page (engine.confirmMine). When it paired back and the
   // address it registered from. Written only by the pair-back; any ring change answers it.
   claim?: { at: string; from: string } | null;
+  // the ids of exact duplicate roads merged into this record (peerbook.ts tidyBook): a lookup by
+  // one of them still finds this record
+  aka?: string[] | null;
 }
 
 export function peersFile(): string {
@@ -97,13 +101,11 @@ export function readPeers(file = peersFile()): Peer[] {
   }
 }
 
-// Written to a temp file first, then renamed; mode 600 on both.
+// Written to a temp file first, then renamed; mode 600 on both. Every write keeps the book's
+// invariants (peerbook.ts tidyBook: one device's records agree on its ring, name, claim, worker
+// id and paired_at; an exact duplicate road merges into the oldest record).
 export function writePeers(list: Peer[], file = peersFile()): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(list, null, 2) + '\n', { mode: 0o600 });
-  fs.renameSync(tmp, file);
-  try { fs.chmodSync(file, 0o600); } catch {}
+  writeBookFile(tidyBook(list), file);
 }
 
 const HEX = /^[0-9a-f]{16,128}$/i;
@@ -279,11 +281,26 @@ export function whereIs(p: Peer): string {
 }
 
 // Adds or replaces (same id) a peer. Returns the list and whether it was new.
+//
+// K3 (docs/BAGLANTI.md): trust is given once. A certificate this book already holds as paired,
+// reached at a new address or added again (a qr, a code, the cable, mdns, an invite, the address
+// book), is a new road of that device: it is paired at once and its paired_at is the device's first
+// one, never reset. A fresh one-time code that comes along is kept: the gate asks for it only when
+// that device has removed this computer since, and then it is the only way back in; the first
+// handshake that works clears it (learned). K4: only the same certificate carries that; another
+// certificate at a known address or under a known id gets nothing from the old record.
 export function upsertPeer(list: Peer[], p: Peer): { list: Peer[]; added: boolean } {
+  const fp = typeof p.fp === 'string' ? p.fp.toLowerCase() : '';
   const i = list.findIndex((x) => x.id === p.id);
-  if (i < 0) return { list: [...list, p], added: true };
+  let q = p;
+  if (fp) {
+    const paired = [p.paired_at, ...list.filter((x) => typeof x.fp === 'string' && x.fp.toLowerCase() === fp && x.paired_at).map((x) => x.paired_at)]
+      .filter((x): x is string => typeof x === 'string' && x !== '').sort()[0];
+    if (paired) q = { ...p, pin: p.pin ?? null, paired_at: paired };
+  }
+  if (i < 0) return { list: [...list, q], added: true };
   const next = [...list];
-  next[i] = { ...list[i], ...p, added_at: list[i].added_at };
+  next[i] = { ...list[i], ...q, added_at: list[i].added_at };
   return { list: next, added: false };
 }
 
@@ -315,6 +332,9 @@ export function setRing(list: Peer[], ref: string, ring: Ring): { list: Peer[]; 
 export function findPeer(list: Peer[], ref: string): Peer | null {
   const exact = list.find((p) => p.id === ref || p.name === ref);
   if (exact) return exact;
+  // an id merged away into another record (peerbook.ts)
+  const merged = list.find((p) => Array.isArray(p.aka) && p.aka.includes(ref));
+  if (merged) return merged;
   const pre = list.filter((p) => p.id.startsWith(ref));
   return pre.length === 1 ? pre[0] : null;
 }

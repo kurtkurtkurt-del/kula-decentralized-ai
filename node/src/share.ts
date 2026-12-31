@@ -7,13 +7,14 @@ import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Bonjour } from 'bonjour-service';
 import qrcode from 'qrcode-terminal';
-import { startGateServer, v1Open, PIN_TTL_MS, type GateEvent, type GateServer, type Channel, type TlsServer } from './gate.js';
+import { FULL_CATALOG } from './ui/lineup.js';
+import { apiFpOf, startGateServer, v1Open, PIN_TTL_MS, type GateEvent, type GateServer, type Channel, type TlsServer } from './gate.js';
 import { loadOrCreateIdentity, newPin, Paired } from './tls.js';
 import { findLlama, TAG } from './llama.js';
 import { home, expandHome } from './paths.js';
 import { lanIPv4, globalIPv6, freeRamMB, measureBandwidth, detectGpu } from './sysinfo.js';
 import { startPortMapper, mapLine, type PortMapper, type Mapping } from './portmap.js';
-import { peersFile, readPeers, widestRing, type PeerAddr } from './peers.js';
+import { peersFile, readPeers, widestRing, type Peer, type PeerAddr } from './peers.js';
 import { AnchorHub, circleMembers, type AnchorCaps, type AnchorEvent } from './anchor.js';
 import { OneTimeCodes, AnchorHost, AnchorLinks, joinedFile, readJoined, joinedRoads, ringCapped, type Invite, type LinkView, type Whose } from './join.js';
 import type { PeerAnchor } from './road.js';
@@ -29,6 +30,7 @@ import { startDashboard, type Dashboard, type ChatSource } from './dashboard/ser
 import { selfView, peerActions, ledgerActions, modelsIn, DASHBOARD_PORT } from './dashboard/wire.js';
 import { apiChat, apiLoad, type Device, type Reply, type Message } from './apart.js';
 import { sha256File } from './llama.js';
+import { cacheRoot } from './rpccache.js';
 import { Seen, seenFile, pairedDevices, removePaired, removedSince } from './unpair.js';
 
 export interface ShareOptions {
@@ -144,6 +146,15 @@ export type ShareHandle = (() => Promise<void>) & {
   rejoin?(): void;   // read the store of joined anchors again now (it is also looked at every 5 s)
 };
 
+/** May a device behind this certificate have the pieces of this model put in the rpc cache here?
+ *  A listed model: anyone paired. Any other file: only a device the peer book holds as the person's
+ *  own on every record; an unknown certificate is not one. */
+export function mayFillCache(sha256: string, fp: string | null, peers: Pick<Peer, 'fp' | 'ring'>[]): boolean {
+  if (FULL_CATALOG.some((m) => m.sha256.toLowerCase() === sha256.toLowerCase())) return true;
+  const recs = fp ? peers.filter((p) => p.fp?.toLowerCase() === fp.toLowerCase()) : [];
+  return recs.length > 0 && widestRing(recs) === 'home';
+}
+
 export async function share(opts: ShareOptions): Promise<ShareHandle> {
   const models = expandHome(opts.models);
   fs.mkdirSync(models, { recursive: true });
@@ -212,10 +223,14 @@ export async function share(opts: ShareOptions): Promise<ShareHandle> {
   const startRpc = async (): Promise<Child> => {
     if (!llama) throw new Error('no llama.cpp');
     const port = await freePort();
-    const cache = path.join(home(), 'rpc-cache');
-    fs.mkdirSync(cache, { recursive: true });
-    // ggml-rpc-server keeps its cache under $HOME/.cache; "-c" turns it on
-    return startChild('ggml-rpc-server', llama.rpcServer, ['-H', '127.0.0.1', '-p', String(port), '-c'], port, log, 30000);
+    // "-c" turns ggml-rpc-server's tensor cache on. Without LLAMA_CACHE it would sit in the user's
+    // own cache folder (~/Library/Caches/llama.cpp/rpc on a mac, rpc-server.cpp), shared by every
+    // llama.cpp on the machine; with it the pieces are <home>/rpc-cache/rpc/<16 hex>, the folder
+    // kula fills itself from the gguf it downloaded (rpccache.ts fillCache, POST /prepare). The
+    // gate zeroes cache_flag (rpcguard.ts), so a client never writes a piece over the wire.
+    const cache = cacheRoot();
+    try { fs.mkdirSync(path.join(cache, 'rpc'), { recursive: true }); } catch (e) { log(`rpc cache: ${(e as Error).message}`); }
+    return startChild('ggml-rpc-server', llama.rpcServer, ['-H', '127.0.0.1', '-p', String(port), '-c'], port, log, 30000, { LLAMA_CACHE: cache });
   };
 
   const targets = async (channel: Channel): Promise<number | null> => {
@@ -234,6 +249,9 @@ export async function share(opts: ShareOptions): Promise<ShareHandle> {
     if (api) return api.port;
     apiStarting ??= startApiServer({
       models, llama, log, onLoad: (name, want, got) => auditor.load('api', name, want, got),
+      // the rpc cache: a model kula lists (its sha256 is in the list), or a device this computer's
+      // peer book holds as the person's own; an unknown certificate is not one
+      mayFill: (sha, port) => mayFillCache(sha, apiFpOf(port), readPeers(peersFile())),
       device: { kind: 'pc', name, ram, bw, gpu: gpu.name ?? null, vram: gpu.vramMB ?? null },
       // GET /trust: the key, the certificate, the gate's state and the ledger, nothing secret
       trust: {

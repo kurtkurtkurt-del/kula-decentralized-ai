@@ -12,7 +12,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { openApart, openPeerDevice, startLlamaServer, type Cluster, type Message, type ModelRef, type Reply, type StartBackend, type WireMessage } from '../apart.js';
+import { openApart, openPeerDevice, readSse, startLlamaServer, type Cluster, type Message, type ModelRef, type Reply, type StartBackend, type WireMessage } from '../apart.js';
+import { preflight, unagreed, wireDecision, YES_SLACK, WIRE_ASK_BYTES, testQuestion, judge, stripThink, type Preflight, type DeviceFacts, type RoadKind } from '../preflight.js';
+import { migrateBook, type Migrated } from '../peerbook.js';
+import { HASH_THRESHOLD, sha256Cached } from '../rpccache.js';
+import { rewriteAllowed } from '../rpchash.js';
+import { readGguf, type GgufTensor } from '../gguf.js';
 import { measureLink, heldBack, type Link } from '../link.js';
 import { isAnchorRoad, roadDialer, roads, type PeerAnchor, type RoadContext } from '../road.js';
 import type { AnchorHub } from '../anchor.js';
@@ -27,15 +32,15 @@ import { Seen, pairedFile, removePaired } from '../unpair.js';
 import { loadOrCreate as loadDeviceKey } from '../audit/key.js';
 import { ownerBlind, loadAttestConfig, loadStatusList, type AttestPolicy, type Why } from '../attest.js';
 import { home, repoRoots } from '../paths.js';
-import { findLlama, sha256File, type LlamaBinaries } from '../llama.js';
+import { findLlama, sha256File, TAG, type LlamaBinaries } from '../llama.js';
 import { download, sha256Of } from '../download.js';
-import { hasLocalGpu, prepareSplit, startSplitServer } from '../split.js';
-import { explainPlan, TooBig, workerSide } from '../planner.js';
+import { hasLocalGpu, planForSplit, openSplit, startSplitServer, type MakeTunnel, type SlotRange, type SplitPlanned, type SplitSetup } from '../split.js';
+import { explainPlan, TooBig, workerSide, type Plan } from '../planner.js';
 import { learnDevice, learnSplit, readSpeeds, splitKey, splitScale, MIN_TOKENS } from '../learn.js';
 import { effFromTps, type SimModel } from '../sim.js';
 import { simModelOf } from '../gguf.js';
 import { publicName } from '../devicenames.js';
-import { freeRamMB, measureBandwidth, sourceAddressTo, lanIPv4 } from '../sysinfo.js';
+import { freeRamMB, totalRamMB, measureBandwidth, sourceAddressTo, lanIPv4 } from '../sysinfo.js';
 import { serveModel } from '../modelserve.js';
 import type { KeepAwake } from '../awake.js';
 import { modelUrl, type UiModel } from './catalog.js';
@@ -264,9 +269,26 @@ export const VISION_NEEDS_SETUP = 'reading photos needs llama.cpp on this comput
 
 export interface DeviceRow { id: string; name: string; local: boolean; busy: boolean; tps: number | null; done: number }
 // parts: in split mode, who holds which share of the model (this computer first); the phones in it are active
-export interface Part { id: string; name: string; local: boolean; mb: number; layers: number }
+// road (24.11.2026, docs/BAGLANTI.md Y4): how the part is reached ('here' for this computer's);
+// wireMb (D2): the MB this computer sent to that device while the model loaded (null: this computer)
+export interface Part { id: string; name: string; local: boolean; mb: number; layers: number; road?: RoadKind | null; wireMb?: number | null }
 // sees: photos go straight to the loaded model (a vision model loaded "here" with its image encoder)
 export interface Loaded { mode: Mode; model: { id: string; name: string; file: string; size: number }; ctx: number; devices: DeviceRow[]; since: number; parts?: Part[]; sees?: boolean }
+// D3: the test question after a load, in one line. ok: true it works, false it does not, null
+// it could not be confirmed (no answer in time)
+export interface LoadCheck { ok: boolean | null; line: string }
+// D1 and D4: a split's preflight as the page draws it: the four checks, the decisions (cards),
+// which of them are not agreed yet, and the line a load was refused with (null: not refused).
+// devices: each used device, its road, its file there and the MB predicted to cross to it.
+export type FileState = 'ready' | 'missing' | 'different' | 'old app' | 'error' | 'here' | 'not here';
+export interface PreflightView extends Preflight {
+  at: number;
+  mode: Mode;
+  model: string;
+  unagreed: string[];
+  refused: string | null;
+  devices: { id: string; name: string; road: RoadKind | null; file: FileState; wireMb: number | null }[];
+}
 export interface Status {
   loaded: Loaded | null;
   loading: { mode: Mode; model: string; id?: string; since: number; line: string; frac?: number | null } | null;
@@ -274,7 +296,15 @@ export interface Status {
   plan: string[];                              // why the model sits where it sits, in plain words
   decisions: { at: number; text: string }[];   // the last things that happened, newest last
   llama: boolean;                              // llama-server is here (split and here need it)
+  check: LoadCheck | null;                     // the loaded model's test question (D3); null: none asked yet
+  preflight: PreflightView | null;             // the last split preflight (D1, D4); null: none since start
+  asks: LoadAsk | null;                        // a load nobody's dialog was waiting for needs a yes; null: none
 }
+// A load that did not come from the page's own load button (a brain card, a split that lost a
+// device) and was refused because a decision needs the person's yes: the request, for the page to
+// ask and load with it. Nothing here loads it.
+// view: what that load was refused with; the page asks from it, never from a later look at another model.
+export interface LoadAsk { at: number; by: 'card' | 'recover'; req: LoadRequest; view: PreflightView }
 
 export type LoadEvent =
   | { phase: string; device?: string; got?: number; total?: number; line: string }
@@ -328,6 +358,14 @@ export interface EngineOptions {
   // the circle's address book (addressbook.ts); default addrbook.json beside peersFile. A device
   // that moved (its signed record came through an anchor) is one note line
   addressBookFile?: string;
+  // D3: the test question after every load (temperature 0, a fresh context, never counted and
+  // never in a chat). Default on; false leaves it out (a fake backend that cannot answer)
+  check?: boolean;
+  checkMs?: number;                      // how long the test question may take; 120 s
+  wireMs?: number;                       // how often what crossed is looked at while a split loads; 1 s
+  prepareMs?: number;                    // how long a worker's /prepare may stay silent; 60 s
+  // tests: how a split's rpc tunnels are made (split.ts MakeTunnel); default gate.ts's Tunnel
+  splitTunnel?: MakeTunnel;
 }
 
 // This computer as an anchor, its live counters (the brain reads them: godseye host.anchor):
@@ -351,6 +389,101 @@ export function needMb(size: number, kvMbPer1k: number, ctx: number): number {
 }
 
 export const PRIVATE_URL_NOTE = 'a file that is only on this computer reaches other devices only over the wi-fi (they fetch it from this computer\'s own address); pick devices on the wi-fi, a model from the list, or use "here" or "split" for this file.';
+
+// A load as the page asks for it. agreed (D4): the decision ids the person accepted
+// ('download:<id>', 'wire:<id>', 'slow:<id>', preflight.ts); a split loads only when they cover
+// every decision its preflight has.
+export interface LoadRequest { model?: unknown; mode?: unknown; peers?: unknown; ctx?: unknown; all?: unknown; here?: unknown; agreed?: unknown }
+interface Resolved {
+  mode: Mode; cat: CatalogEntry | null; localOnly: { file: string; name: string; size: number } | null; ctx: number;
+  llama: LlamaBinaries | null; peers: Peer[]; reached: string[]; exact: boolean; hereToo: boolean;
+}
+
+// ---- the split's chain (24.11.2026, docs/BAGLANTI.md D1-D4): the words the page shows
+
+/** a split refused because a check failed: the failing checks' lines follow */
+export const REFUSED_CHECKS = 'not loaded:';
+/** a split refused until the person agrees: the decisions' lines follow */
+export const REFUSED_ASK = 'not loaded yet, it needs your yes:';
+/** the line a load is refused with: the checks that fail, else the decisions without a yes; null: it may load */
+function refusalOf(v: PreflightView): string | null {
+  if (!v.ok) return `${REFUSED_CHECKS} ${v.checks.filter((c) => !c.ok).map((c) => c.line).join(' ')}`;
+  if (v.unagreed.length) return `${REFUSED_ASK} ${v.decisions.filter((d) => v.unagreed.includes(d.id)).map((d) => d.line).join(' ')}`;
+  return null;
+}
+/** a worker whose kula has no /prepare (the phone app, an older kula-node): the old way */
+export const OLD_APP_LINE = 'its app cannot load from its own file yet: its part crosses the network';
+/** the plan line when a split with the rewrite failed and loaded again without it */
+export const shortWayFailed = (reason: string, mb: string): string => `the short way failed (${reason}): loaded the old way, ${mb} MB crossed.`;
+/** a file only this computer has and a device reached over the internet that lacks it (H1) */
+export const farFileLine = (name: string, model: string): string =>
+  `${name} is reached over the internet and ${model} is only on this computer: a model file is never sent over the internet. Put the file on ${name}, pick devices on this wi-fi, or pick a model from the list.`;
+
+/** bytes as the D2 lines say them: one decimal under 10 MB, whole MB above */
+export function mbText(bytes: number): string {
+  const mb = Math.max(0, bytes) / MB;
+  return mb < 10 ? (Math.round(mb * 10) / 10).toFixed(1) : String(Math.round(mb));
+}
+
+const BLK_NAME = /^blk\.(\d+)\./;
+const OUTPUT_NAME = /^output(_norm)?\./;
+// a worker's part from the gguf's tensor table: its bytes, and the bytes of its pieces at or under
+// 10 MB (the stock engine sends those whole every time; ggml-rpc.cpp HASH_THRESHOLD)
+export function partBytes(tensors: Pick<GgufTensor, 'name' | 'bytes' | 'exact'>[], r: SlotRange, nLayers: number): { part: number; small: number } {
+  let part = 0, small = 0;
+  // tied embeddings: without an output.weight llama.cpp loads the output from token_embd (rpccache.ts tiedOf)
+  const tied = !tensors.some((t) => t.name === 'output.weight');
+  for (const t of tensors) {
+    const m = BLK_NAME.exec(t.name);
+    const mine = m ? r.from !== null && r.to !== null && Number(m[1]) >= r.from && Number(m[1]) <= Math.min(r.to, nLayers - 1) : r.output && (OUTPUT_NAME.test(t.name) || (tied && t.name === 'token_embd.weight'));
+    if (!mine) continue;
+    const b = t.exact ?? t.bytes;
+    part += b;
+    if (b <= HASH_THRESHOLD) small += b;
+  }
+  return { part, small };
+}
+
+// how a worker is reached, in preflight.ts's words
+function roadKindOf(p: Peer): RoadKind | null {
+  if (p.cable) return 'lan';
+  if (isAnchorRoad(p.route)) return 'anchor';
+  return reachedBy(p);
+}
+
+// one used worker of a split, as its facts came in
+interface WorkerFacts {
+  peer: Plan['used'][number];
+  name: string;
+  road: RoadKind | null;
+  mbps: number | null;
+  llama: string | null;
+  state: FileState;
+  unfilled?: boolean;          // it has the file but would not keep the pieces for this device (api.ts mayFill)
+  looked?: boolean;            // it only looked (look: true): its pieces are written once the load is agreed
+  small: boolean;              // its /prepare said it has the small pieces too (the rewrite may ask)
+  why: string | null;          // why its /prepare did not say ready
+  range: SlotRange;
+  part: number;                // bytes of its part
+  smallBytes: number | null;   // of which in pieces at or under 10 MB (null: no tensor table)
+  prepWire: number | null;     // the wire its /prepare predicted
+  predicted: number | null;    // the wire predicted for it (D4's wire decision)
+}
+
+interface SplitFacts {
+  modelName: string;
+  fileHere: string | null;
+  size: number;
+  sha256: string | null;
+  url: string | null;
+  bw: number;
+  bwMeasured: boolean;
+  near: Peer[];
+  learnKey: string;
+  planned: SplitPlanned;
+  workers: WorkerFacts[];
+  view: PreflightView;
+}
 
 export function defaultModelDirs(): string[] {
   const dirs = [path.join(home(), 'models')];
@@ -462,10 +595,51 @@ export class Engine {
   // every answer counted (usage.ts): tokens, speed, per model, device, mode, use and day
   readonly usage: Usage;
 
+  // D3 and D1/D4: the last load's test question and the last split preflight (status)
+  private check: LoadCheck | null = null;
+  private lastPreflight: PreflightView | null = null;
+  private asks: LoadAsk | null = null;
+  // a preflight the page asked for, running now: a load (or a newer preflight) stops it and waits
+  // for it to let the devices go; the stop button stops it too
+  private stops = 0;   // how often stop was asked: a load waiting for a look to end sees it
+  private preLook: { ac: AbortController; done: Promise<unknown> } | null = null;
+  // the peer book's one tidy at start (peerbook.ts migrateBook); null when it could not run
+  readonly bookMigration: Migrated | null = null;
+
   constructor(private readonly opts: EngineOptions = {}) {
     this.catalog = opts.catalog ?? FULL_CATALOG;
     this.usage = opts.usage ?? new Usage({ log: (s) => this.log(s) });
     this.ident = opts.identity ?? null;
+    // the peer book's invariants (docs/BAGLANTI.md K2, K3), once, at start: a copy is kept first
+    try {
+      const m = migrateBook(this.file());
+      this.bookMigration = m;
+      if (m.changed || m.backup) this.log(`peer book: ${m.message}${m.backup ? ` (a copy kept at ${path.basename(m.backup)})` : ''}`);
+      if (m.merged) this.redirectMaps();
+    } catch (e) { this.log(`peer book: ${(e as Error).message}`); }
+  }
+
+  // Ids merged away (peerbook.ts aka) still keying the engine's maps: moved to the record that
+  // holds them now (findPeer resolves aka), so a device's reach, health and looks stay its own.
+  private redirectMaps(): void {
+    let book: Peer[];
+    try { book = readPeers(this.file()); } catch { return; }
+    const ids = new Set(book.map((p) => p.id));
+    const maps = [this.reach, this.held, this.workers, this.trusts, this.healthAskedAt, this.heard, this.heardAt] as Map<string, unknown>[];
+    for (const m of maps) {
+      for (const k of [...m.keys()]) {
+        if (ids.has(k)) continue;
+        const p = findPeer(book, k);
+        if (!p || p.id === k) continue;
+        if (!m.has(p.id)) m.set(p.id, m.get(k));
+        m.delete(k);
+      }
+    }
+  }
+
+  // D3 on? (EngineOptions.check)
+  private checkOn(): boolean {
+    return this.opts.check !== false;
   }
 
   private log(s: string) { this.opts.log?.(s); }
@@ -956,13 +1130,14 @@ export class Engine {
   }
 
   // the network to a paired device, measured now (link.ts) and kept on its record
-  async measure(id: string): Promise<PeerRow> {
+  // o.mb: how much is sent for it (link.ts LINK_MB by default)
+  async measure(id: string, o: { mb?: number } = {}): Promise<PeerRow> {
     const file = this.file();
     const p = findPeer(readPeers(file), id);
     if (!p) throw new Error('no such device');
     if (p.relay) throw new Error('a device far away (relay) is not measured: split needs the lan');
     // along its road: through an anchor the numbers are both legs together, what a split pays
-    const link = await (this.opts.measureLink ?? measureLink)({ ...p, dial: roadDialer(p, this.roads()) }, peerTls(p, this.identity()));
+    const link = await (this.opts.measureLink ?? measureLink)({ ...p, dial: roadDialer(p, this.roads()) }, peerTls(p, this.identity()), o.mb ? { mb: o.mb } : {});
     // the anchor held the test back: its number would be the wait, not the network; the old link stays
     if (heldBack(link)) {
       this.note(`${p.name}: the network was not measured: ${link.error}`);
@@ -1723,6 +1898,9 @@ export class Engine {
       plan: [...this.plan],
       decisions: this.decisions.slice(-30),
       llama: !!(this.opts.startBackend || this.llama()),
+      check: this.check ? { ...this.check } : null,
+      preflight: this.lastPreflight ? structuredClone(this.lastPreflight) : null,
+      asks: this.asks ? structuredClone(this.asks) : null,
     };
   }
 
@@ -1780,8 +1958,11 @@ export class Engine {
     return out;
   }
 
-  async load(req: { model?: unknown; mode?: unknown; peers?: unknown; ctx?: unknown; all?: unknown; here?: unknown }, emit: (e: LoadEvent) => void): Promise<Status> {
-    if (this.loading) throw new Error('already loading: wait, or stop it');
+  // What a load request asks for, checked: the mode, the model (a catalog entry or a file only
+  // this computer has), the context, and each device by the way that works now.
+  // alone: a split that lost its last device goes on with this computer only, though the request
+  // names its devices exactly (recoverSplit); the planner still says when it is too big for that.
+  private async resolveLoad(req: LoadRequest, alone = false): Promise<Resolved> {
     const mode = String(req.mode ?? 'phone') as Mode;
     if (!MODES.includes(mode)) throw new Error('mode must be phone, apart, split or here');
     const modelId = String(req.model ?? '');
@@ -1828,7 +2009,588 @@ export class Engine {
     // apart: this computer runs its own copy unless the page left it out
     const hereToo = !(mode === 'apart' && req.here === false);
     if (exact && mode === 'apart' && !peers.length && !hereToo) throw new Error('pick at least one device');
-    if (exact && mode === 'split' && !peers.length) throw new Error('split needs at least one device besides this computer: pick one, or load on this computer');
+    if (exact && mode === 'split' && !peers.length && !alone) throw new Error('split needs at least one device besides this computer: pick one, or load on this computer');
+    return { mode, cat, localOnly, ctx, llama, peers, reached, exact, hereToo };
+  }
+
+  // ---- the split's chain (docs/BAGLANTI.md D1-D4)
+
+  // where this computer remembers a file's sha256 by size and mtime (rpccache.ts): beside the peer
+  // book, as share.ts keeps it (<home>/rpc-cache)
+  private cacheRootHere(): string { return path.join(path.dirname(this.file()), 'rpc-cache'); }
+
+  // this computer's llama.cpp tag (a split needs the same one everywhere)
+  private llamaTag(llama: LlamaBinaries | null): string | null { return llama || this.opts.startBackend ? TAG : null; }
+
+  // one look at a worker over its api channel, along its road (GET /status, POST /prepare)
+  private async withApi<T>(p: Peer, f: (port: number) => Promise<T>): Promise<T> {
+    const dev = await openPeerDevice(p, this.roads());
+    try { return await f(dev.apiPort); } finally { await dev.close().catch(() => {}); }
+  }
+
+  private async statusAt(port: number): Promise<any> {
+    const ac = new AbortController();
+    const t = setTimeout(() => ac.abort(), this.opts.statusMs ?? 2500);
+    try {
+      const r = await fetch(`http://127.0.0.1:${port}/status`, { signal: ac.signal });
+      return r.ok ? await r.json() : null;
+    } catch { return null; } finally { clearTimeout(t); }
+  }
+
+  // POST /prepare on a worker (api.ts): its progress events go to onEvent, the answer comes back
+  // with the http status. A worker that makes no progress for prepareMs (60 s) is given up on, never
+  // waited for; totalMs bounds the whole of it. One busy with a look that was just stopped is asked
+  // again for a few seconds.
+  private async prepareAt(port: number, body: Record<string, unknown>, onEvent: (o: any) => void, signal: AbortSignal, totalMs?: number): Promise<{ status: number; last: any }> {
+    const until = Date.now() + 4000;
+    for (;;) {
+      const r = await this.prepareOnce(port, body, onEvent, signal, totalMs);
+      if (r.status !== 409 || Date.now() > until) return r;
+      await new Promise((ok) => setTimeout(ok, 250));
+      if (signal.aborted) throw new Error('stopped');
+    }
+  }
+
+  private async prepareOnce(port: number, body: Record<string, unknown>, onEvent: (o: any) => void, signal: AbortSignal, totalMs?: number): Promise<{ status: number; last: any }> {
+    const ms = this.opts.prepareMs ?? 60000;
+    const ac = new AbortController();
+    const relay = () => ac.abort();
+    if (signal.aborted) ac.abort();
+    signal.addEventListener('abort', relay, { once: true });
+    let timer: NodeJS.Timeout | null = null;
+    let gaveUp: number | null = null;
+    const giveUp = (after: number) => () => { gaveUp ??= after; ac.abort(); };
+    const idle = () => { if (timer) clearTimeout(timer); timer = setTimeout(giveUp(ms), ms); };
+    const whole = totalMs ? setTimeout(giveUp(totalMs), totalMs) : null;
+    idle();
+    // progress is a state not seen yet, or more bytes than before in one: the same line again is none
+    const most = new Map<string, number>();
+    const moved = (o: any): boolean => {
+      const k = String(o?.state ?? '').slice(0, 20), got = Number(o?.got) || 0;
+      const was = most.get(k);
+      if (was === undefined ? most.size >= 8 : got <= was) return false;
+      most.set(k, got);
+      return true;
+    };
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/prepare`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: ac.signal });
+      if (!(res.headers.get('content-type') ?? '').includes('event-stream')) {
+        const o = await res.json().catch(() => null);
+        return { status: res.status, last: o };
+      }
+      let last: any = null;
+      await readSse(res, (o) => {
+        if (moved(o)) idle();
+        if (o && (o.error || o.state === 'ready' || o.state === 'missing' || o.state === 'different')) last = o;
+        else onEvent(o);
+      });
+      return { status: res.status, last: last ?? { error: 'it stopped answering before it was ready' } };
+    } catch (e) {
+      if (signal.aborted) throw new Error('stopped');
+      if (gaveUp !== null) return { status: 0, last: { error: `no answer for ${Math.round(gaveUp / 1000)} s` } };
+      return { status: 0, last: { error: (e as Error).message } };
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (whole) clearTimeout(whole);
+      signal.removeEventListener('abort', relay);
+    }
+  }
+
+  // a /prepare answer into the worker's facts
+  private foldPrepare(w: WorkerFacts, r: { status: number; last: any }, localTag: string | null): void {
+    const o = r.last;
+    if (r.status === 404) {
+      // the phone app or an older kula-node: no /prepare; its part crosses as it always did
+      w.state = 'old app';
+      w.llama = w.llama ?? localTag;
+      w.why = OLD_APP_LINE;
+      return;
+    }
+    if (o?.state === 'ready') {
+      w.state = 'ready';
+      w.why = null;
+      w.small = o.small === true;
+      w.looked = o.look === true;
+      w.unfilled = o.pieces === 0 && o.tensors === 0 && o.small === false;
+      const pw = Number(o.wire ?? o.predictedWire ?? o.wireBytes);
+      w.prepWire = Number.isFinite(pw) && pw >= 0 ? pw : null;
+      return;
+    }
+    if (o?.state === 'missing') { w.state = 'missing'; w.why = null; return; }
+    if (o?.state === 'different') { w.state = 'different'; w.why = typeof o.why === 'string' ? o.why : null; return; }
+    w.state = 'error';
+    w.why = typeof o?.error === 'string' ? o.error : `it answered ${r.status || 'nothing'}`;
+  }
+
+  private prepareBody(f: Pick<SplitFacts, 'fileHere' | 'size' | 'sha256' | 'url'>, name: string, w: WorkerFacts, nLayers: number, how: 'look' | 'fill' | 'fetch', url?: string): Record<string, unknown> {
+    const r = w.range;
+    // blk.N for slot N; the output slot (slot nLayers) as `output: true` in the range (rpccache.ts
+    // BlockHint); a worker holding only the output slot is hinted the last block with it
+    const last = r.to === null ? null : Math.min(r.to, nLayers - 1);
+    const from = r.from === null ? null : Math.min(r.from, nLayers - 1);
+    return {
+      name, sha256: f.sha256, size: f.size, url: url ?? f.url ?? 'about:blank',
+      ...(how === 'look' ? { look: true } : how === 'fetch' ? { fetch: true } : {}),
+      ...(from !== null && last !== null && from >= 0 && from <= last ? { blocks: { from, to: last, ...(r.output ? { output: true } : {}) } } : {}),
+    };
+  }
+
+  // the bytes predicted to cross to a worker. short: the tunnel may ask for small pieces by hash
+  // (off after a failed try, or by KULA_RPC_REWRITE=0): without it every piece of 10 MB or less crosses
+  private predictedOf(w: WorkerFacts, short = rewriteAllowed()): number | null {
+    if (w.state === 'old app' || w.state === 'different' || w.state === 'error') return w.part;
+    const plain = w.smallBytes !== null ? w.smallBytes + 2 * MB : null;
+    if (w.prepWire === null) return plain;
+    return short && w.small ? w.prepWire : Math.max(w.prepWire, plain ?? w.part);
+  }
+
+  // What will cross, looked at again right before it does: a worker's pieces may not have been
+  // written after all, the parts may have moved, the short way may be off. More than was agreed to
+  // is refused with a new question, and nothing is sent.
+  private askWire(view: PreflightView, workers: WorkerFacts[], model: { name: string; sha256: string | null; size: number }, agreed: unknown, short?: boolean): void {
+    for (const w of workers) w.predicted = this.predictedOf(w, short) ?? w.part;
+    const wires = workers.map((w) => wireDecision(model, { id: w.peer.id, name: w.name, road: w.road }, w.predicted)).filter((d) => d !== null);
+    view.decisions = [...view.decisions.filter((d) => !d.id.startsWith('wire:')), ...wires];
+    view.unagreed = unagreed(view.decisions, Array.isArray(agreed) ? agreed.map(String) : []);
+    for (const d of view.devices) { const w = workers.find((x) => x.peer.id === d.id); if (w) d.wireMb = Math.round((w.predicted! / MB) * 10) / 10; }
+    view.refused = refusalOf(view);
+    if (view.refused) throw new Error(view.refused);
+  }
+
+  // D1: the facts of a split before anything loads. The plan first (each worker's rpc channel
+  // probed, the planner, llama.cpp's blocks per device), then per used worker its llama.cpp tag
+  // (GET /status) and its copy of the model (POST /prepare with its blocks and look: true: the
+  // answer says ready, missing or different; nothing is fetched or written there. An older worker
+  // does not know look and writes its pieces), and this
+  // computer's own file and fingerprint. Then the four checks and the decisions (preflight.ts).
+  private async splitFacts(o: { r: Resolved; agreed: unknown; say: (e: LoadEvent) => void; signal: AbortSignal; log: (s: string) => void; backMb?: number }): Promise<SplitFacts> {
+    const { cat, localOnly, ctx, llama, peers } = o.r;
+    const modelName = cat?.name ?? localOnly!.name;
+    const fileHere = localOnly ? localOnly.file : cat ? this.findLocal(cat.file) : null;
+    const size = fileHere ? fs.statSync(fileHere).size : cat!.size;
+    let shaHere: string | null = null;
+    if (fileHere) {
+      o.say({ phase: 'checking', device: 'this computer', line: 'checking the file' });
+      try { shaHere = await sha256Cached(fileHere, { root: this.cacheRootHere(), signal: o.signal }); } catch (e) { if (o.signal.aborted) throw new Error('stopped'); }
+    }
+    const sha256 = (cat?.sha256 && /^[0-9a-f]{64}$/i.test(cat.sha256) ? cat.sha256.toLowerCase() : null) ?? shaHere;
+    const url = cat ? cat.url ?? modelUrl(cat) : null;
+    let bwMeasured = true;
+    const bw = await (this.opts.bandwidth ?? (() => measureBandwidth().catch(() => { bwMeasured = false; return 4; })))();
+    // only the hosted relay is left out (it carries the api channel only); a device over the
+    // internet or through an anchor is measured along its road and planned like any other
+    let near = peers.filter((p) => !p.relay);
+    // a device never measured is measured now, all at once (a second or so); over the internet or an
+    // anchor with 1 MB only: nobody said yes to anything yet
+    const unmeasured = near.filter((p) => !p.link);
+    if (unmeasured.length) {
+      o.say({ phase: 'checking', device: 'the network', line: `measuring the network to ${unmeasured.length} device${unmeasured.length === 1 ? '' : 's'}` });
+      await Promise.all(unmeasured.map((p) => this.measure(p.id, roadKindOf(p) === 'lan' ? {} : { mb: 1 }).catch(() => null)));
+      const book = readPeers(this.file());
+      near = near.map((p) => ({ ...p, link: findPeer(book, p.id)?.link ?? p.link }));
+    }
+    const learnKey = splitKey(cat?.id ?? `local:${localOnly!.name}`, near.map((p) => p.id));
+    const known = readSpeeds();
+    // learned speeds are by record id; a record merged away (peerbook.ts aka) still counts
+    const effOf = (p: Peer) => known.devices[p.id]?.eff ?? (p.aka ?? []).map((a) => known.devices[a]?.eff).find((x) => x !== undefined);
+    let planned: SplitPlanned;
+    try {
+      // each worker with its own measured link (planner.ts workerNet). Without the file here yet
+      // the shape is guessed from its size, and planned again once it is here
+      planned = await planForSplit({
+        ...(fileHere ? { model: simModelOf(fileHere) } : { modelBytes: size }),
+        ctx, localFreeMb: Math.min((this.opts.freeMb ?? freeRamMB)() + (o.backMb ?? 0), Math.max(totalRamMB(), (this.opts.freeMb ?? freeRamMB)())), localBw: bw, peers: near, roads: this.roads(), localGpu: hasLocalGpu(llama),
+        localEff: known.devices.self?.eff, localLearned: known.devices.self !== undefined, peerEff: Object.fromEntries(near.map((p) => [p.id, effOf(p)])),
+        seenTps: known.splits[learnKey]?.tps ?? null, computeScale: known.splits[learnKey]?.k ?? null, share: true, all: o.r.exact,
+        probeMs: this.opts.probeMs ?? 2500, log: o.log, identity: this.identity(),
+      });
+    } catch (e) {
+      if (e instanceof TooBig) throw new Error(`too big: the model needs about ${e.needMb} MB, these devices offer ${e.totalMb} MB`);
+      throw e;
+    }
+    let table: GgufTensor[] | null = null;
+    if (fileHere) { try { table = readGguf(fileHere).tensors; } catch {} }
+    const nLayers = planned.model.layers;
+    const localTag = this.llamaTag(llama);
+    const fileName = localOnly ? localOnly.name : cat!.file;
+    const base = { fileHere, size, sha256, url };
+    const workers = await Promise.all(planned.plan.used.map(async (u, i): Promise<WorkerFacts> => {
+      const range = planned.blocks[i] ?? { from: null, to: null, count: 0, output: false };
+      const sizes = table ? partBytes(table, range, nLayers) : null;
+      const w: WorkerFacts = {
+        peer: u, name: u.named ? u.name : publicName(u.name), road: roadKindOf(u), mbps: u.link?.mbps ?? null, llama: null,
+        state: 'error', small: false, why: null, range, part: sizes?.part || u.assignedMb * MB, smallBytes: sizes ? sizes.small : null, prepWire: null, predicted: null,
+      };
+      try {
+        await this.withApi(u, async (port) => {
+          const st = await this.statusAt(port);
+          w.llama = typeof st?.llama === 'string' ? st.llama : null;
+          if (!sha256) { w.state = 'error'; w.why = `the fingerprint of ${modelName} is not known`; return; }
+          o.say({ phase: 'checking', device: w.name, line: 'looking at its copy of the model' });
+          const r = await this.prepareAt(port, this.prepareBody(base, fileName, w, nLayers, 'look'), (e) => {
+            if (e?.state) o.say({ phase: e.state, device: w.name, got: e.got ?? 0, total: e.total ?? 0, line: e.state === 'filling' ? 'getting its pieces ready' : 'checking its copy of the model' });
+          }, o.signal, 2 * (this.opts.prepareMs ?? 60000) + size / 20_000);   // a look hashes the file at most: 20 MB/s is a slow disk
+          this.foldPrepare(w, r, localTag);
+        });
+      } catch (e) {
+        if (o.signal.aborted) throw e;
+        w.state = 'error';
+        w.why = (e as Error).message;
+      }
+      w.predicted = this.predictedOf(w);
+      return w;
+    }));
+
+    // a device the person picked that did not answer has no road (D1's road check names it);
+    // without picks, a silent device is only left out, as before
+    const lost = o.r.exact ? planned.plan.skipped.map((s) => s.peer) : [];
+    const lostName = (p: Peer) => (p.named ? p.name : publicName(p.name));
+    // the facts, then the pure preflight
+    const lostFacts = lost.map((p): DeviceFacts => ({ id: p.id, name: lostName(p), kind: p.kind, file: { present: true, sha256, size }, llama: localTag, road: { kind: null }, predictedWireBytes: null }));
+    const facts: DeviceFacts[] = [
+      { id: 'local', name: 'this computer', kind: 'pc', here: true, file: { present: !!fileHere, sha256: shaHere, size: fileHere ? size : null }, llama: localTag, road: { kind: 'here' }, predictedWireBytes: 0 },
+      ...workers.map((w): DeviceFacts => ({
+        id: w.peer.id, name: w.name, kind: w.peer.kind,
+        file: w.state === 'missing' ? { present: false }
+          : w.state === 'different' ? { present: true, sha256: 'a different file', size: null }
+          : w.state === 'error' ? { present: true, sha256: null, size: null }
+          : { present: true, sha256, size },   // ready, or an old app that does not need the file
+        llama: w.llama, road: { kind: w.road, mbps: w.mbps }, predictedWireBytes: w.predicted,
+      })),
+      ...lostFacts,
+    ];
+    const pf: Preflight = preflight({ model: { name: modelName, sha256, size, url: url ?? (localOnly ? 'this computer' : null) }, devices: facts });
+    // a file only this computer has never goes to a device over the internet (H1): refused, with
+    // the reason; on the wi-fi this computer offers it as before
+    const far = localOnly ? workers.filter((w) => (w.state === 'missing' || w.state === 'different') && w.road !== 'lan' && w.road !== 'here') : [];
+    if (far.length) {
+      const same = pf.checks.find((c) => c.id === 'same')!;
+      same.ok = false;
+      same.line = [...(same.devices.length ? [same.line] : []), ...far.map((w) => farFileLine(w.name, modelName))].join(' ');
+      same.devices = [...new Set([...same.devices, ...far.map((w) => w.peer.id)])];
+      pf.decisions = pf.decisions.filter((d) => !far.some((w) => d.id === `download:${w.peer.id}`));
+    }
+    // a worker that could not answer: its reason, named
+    const failed = workers.filter((w) => w.state === 'error' && w.why);
+    if (failed.length) {
+      const fc = pf.checks.find((c) => c.id === 'file')!;
+      fc.ok = false;
+      fc.line = `${fc.line} ${failed.map((w) => `${w.name}: ${w.why}.`).join(' ')}`.trim();
+      fc.devices = [...new Set([...fc.devices, ...failed.map((w) => w.peer.id)])];
+    }
+    pf.ok = pf.checks.every((c) => c.ok);
+    const agreed = Array.isArray(o.agreed) ? o.agreed.map(String) : [];
+    const view: PreflightView = {
+      ...pf, at: Date.now(), mode: 'split', model: modelName, unagreed: unagreed(pf.decisions, agreed), refused: null,
+      devices: [
+        { id: 'local', name: 'this computer', road: 'here', file: fileHere ? 'here' : 'not here', wireMb: null },
+        ...workers.map((w) => ({ id: w.peer.id, name: w.name, road: w.road, file: w.state, wireMb: w.predicted === null ? null : Math.round((w.predicted / MB) * 10) / 10 })),
+        ...lost.map((p) => ({ id: p.id, name: lostName(p), road: null, file: 'error' as FileState, wireMb: null })),
+      ],
+    };
+    return { modelName, fileHere, size, sha256, url, bw, bwMeasured, near, learnKey, planned, workers, view };
+  }
+
+  /** D1 and D4 before a load: the checks and the decisions, from the facts gathered now (a split
+   *  only; another mode has nothing to check before it loads). Nothing loads. */
+  async preflight(req: LoadRequest): Promise<PreflightView> {
+    if (this.loading) throw new Error('already loading: wait, or stop it');
+    const ac = new AbortController();
+    const before = this.stopLook();
+    const run = (async (): Promise<PreflightView> => {
+      await before;
+      const r = await this.resolveLoad(req);
+      const modelName = r.cat?.name ?? r.localOnly!.name;
+      if (r.mode !== 'split') return { checks: [], decisions: [], ok: true, at: Date.now(), mode: r.mode, model: modelName, unagreed: [], refused: null, devices: [] };
+      if (ac.signal.aborted) throw new Error('stopped');
+      // not the status's own preflight: that one is the last load's
+      return (await this.splitFacts({ r, agreed: req.agreed, say: () => {}, signal: ac.signal, log: (s) => this.log(s), backMb: this.givesBack() })).view;
+    })();
+    const mine = { ac, done: run.catch(() => {}) };
+    this.preLook = mine;
+    try { return await run; } finally { if (this.preLook === mine) this.preLook = null; }
+  }
+
+  // stops a preflight that runs, and resolves once it is over (at once when none does)
+  private async stopLook(): Promise<void> {
+    const l = this.preLook;
+    if (!l) return;
+    l.ac.abort();
+    await l.done;
+  }
+
+  // the memory the running model holds on this computer, given back once it is let go. A device's own
+  // is not counted: a computer that shares says the free memory it had when it began to
+  private givesBack(): number {
+    const l = this.loaded;
+    if (!l) return 0;
+    if (l.parts) return l.parts.find((p) => p.local)?.mb ?? 0;
+    return l.devices.some((d) => d.local) ? l.model.size / MB : 0;
+  }
+
+  // A split, D1 to D3: the facts and the preflight (refused with the lines unless every check
+  // holds and `agreed` covers every decision), this computer's own copy, each worker's /prepare
+  // with its blocks (fetching only where its download was agreed), the split with the rewrite on
+  // per worker where its /prepare said small, and what crossed to each (D2). A split that fails
+  // with the rewrite on is loaded again once without it.
+  private async loadSplit(o: {
+    req: LoadRequest; cat: CatalogEntry | null; localOnly: Resolved['localOnly']; ctx: number; llama: LlamaBinaries | null; peers: Peer[];
+    plan: string[]; say: (e: LoadEvent) => void; onProgress: (device: string, state: string, got: number, total: number) => void;
+    common: { probeMs: number; log: (s: string) => void; identity: GateIdentity; roads: RoadContext; onProgress: (device: string, state: string, got: number, total: number) => void; signal: AbortSignal };
+    modelName: string;
+  }): Promise<{ cluster: Cluster; file: string; size: number; mmproj: string | null; parts: Part[]; learnKey: string; bw: number; est: { perTokenMs: number; netMsPerToken: number; k: number } | null }> {
+    const { req, cat, localOnly, ctx, llama, peers, plan, say, common, modelName } = o;
+    const signal = common.signal;
+    const r: Resolved = { mode: 'split', cat, localOnly, ctx, llama, peers, reached: [], exact: req.all === true, hereToo: true };
+    const f = await this.splitFacts({ r, agreed: req.agreed, say, signal, log: common.log });
+    const view = f.view;
+    this.lastPreflight = view;
+    plan.push(f.bwMeasured ? `this computer's memory speed: ${Math.round(f.bw * 10) / 10} GB/s, measured at this load.` : `this computer's memory speed could not be measured at this load: ${f.bw} GB/s assumed.`);
+    for (const p of peers.filter((p) => p.relay)) plan.push(`${p.name} is far away (relay): split needs the lan, so it is left out.`);
+    for (const w of f.workers) if (w.state === 'old app') plan.push(`${w.name}: ${OLD_APP_LINE}.`);
+    // (2) refused: a check fails, or a decision is not agreed
+    view.refused = refusalOf(view);
+    if (view.refused) throw new Error(view.refused);
+    // this computer's own copy (its download was agreed when it had none)
+    const file = f.fileHere ?? await this.ensureLocal(cat!, say, signal);
+    const size = fs.statSync(file).size;
+    let mmproj: string | null = null;
+    if (cat?.mmproj) {
+      try { mmproj = await this.ensureMmproj(cat, say, signal); } catch (e) {
+        if (signal.aborted) throw e;
+        plan.push(`its image encoder (${cat.mmproj.file}) could not be fetched (${(e as Error).message}): it answers text only.`);
+      }
+    }
+    const sha256 = f.sha256 ?? await sha256Cached(file, { root: this.cacheRootHere() });
+    const base = { fileHere: file, size, sha256, url: f.url };
+    let planned = f.planned;
+    let workers = f.workers;
+    let table: GgufTensor[] | null = null;
+    try { table = readGguf(file).tensors; } catch {}
+    const replanned = !f.fileHere;
+    if (replanned) {
+      // the shape was guessed before the file came: planned again with the real one
+      const known = readSpeeds();
+      planned = await planForSplit({ model: simModelOf(file), ctx, localFreeMb: (this.opts.freeMb ?? freeRamMB)(), localBw: f.bw, peers: f.near, roads: common.roads, localGpu: hasLocalGpu(llama), localEff: known.devices.self?.eff, localLearned: known.devices.self !== undefined, peerEff: Object.fromEntries(f.near.map((p) => [p.id, known.devices[p.id]?.eff ?? (p.aka ?? []).map((a) => known.devices[a]?.eff).find((x) => x !== undefined)])), seenTps: known.splits[f.learnKey]?.tps ?? null, computeScale: known.splits[f.learnKey]?.k ?? null, share: true, all: req.all === true, probeMs: common.probeMs, log: common.log, identity: common.identity })
+        .catch((e) => { throw e instanceof TooBig ? new Error(`too big: the model needs about ${e.needMb} MB, these devices offer ${e.totalMb} MB`) : e; });
+      const was = new Map(workers.map((w) => [w.peer.id, w]));
+      const gone = planned.plan.used.filter((u) => !was.has(u.id));
+      if (gone.length) throw new Error(`the devices changed while this computer fetched ${modelName}: load again`);
+      workers = planned.plan.used.map((u, i) => {
+        const w = was.get(u.id)!;
+        const range = planned.blocks[i] ?? w.range;
+        const sizes = table ? partBytes(table, range, planned.model.layers) : null;
+        return { ...w, peer: u, range, part: sizes?.part || u.assignedMb * MB, smallBytes: sizes ? sizes.small : w.smallBytes };
+      });
+    }
+    // (3) each worker gets its pieces ready: a download only where it was agreed (every missing
+    // file was, or the load was refused above); one that only looked writes its pieces now, and blocks
+    // that moved are prepared again
+    const nLayers = planned.model.layers;
+    const fileName = localOnly ? localOnly.name : cat!.file;
+    let served: { url: string } | null = null;
+    const serve = async (w: WorkerFacts): Promise<string | undefined> => {
+      if (!localOnly) return undefined;
+      // a file only this computer has: offered from its own lan address, this file only (as apart)
+      if (!served) {
+        const host = (await sourceAddressTo(w.peer.host)) ?? lanIPv4();
+        if (!host) throw new Error('this computer has no lan address to offer the file from');
+        const srv = await serveModel(localOnly.file, host);
+        this.extraClose.push(() => srv.close());
+        served = srv;
+        plan.push(`${localOnly.name} is only on this computer: the devices that need it fetch it from here (${host}, this file only, under a random path) and check its sha256.`);
+      }
+      return served.url;
+    };
+    await Promise.all(workers.map(async (w) => {
+      const fetchToo = w.state === 'missing';
+      if (!fetchToo && !(w.state === 'ready' && (replanned || w.looked))) return;
+      if (fetchToo) plan.push(`${w.name} fetches ${fileName} itself and checks its sha256 (you agreed).`);
+      const url = fetchToo ? await serve(w) : undefined;
+      let res: { status: number; last: any };
+      try {
+        res = await this.withApi(w.peer, (port) => this.prepareAt(port, this.prepareBody(base, fileName, w, nLayers, fetchToo ? 'fetch' : 'fill', url), (e) => {
+          if (e?.state) o.onProgress(w.name, e.state === 'filling' ? 'filling' : e.state, e.got ?? 0, e.total ?? 0);
+        }, signal, 2 * (this.opts.prepareMs ?? 60000) + size / (fetchToo ? 100 : 20_000)));   // at least 100 KB/s for a download, 20 MB/s from its disk
+      } catch (e) {
+        if (signal.aborted) throw e;
+        res = { status: 0, last: { error: (e as Error).message } };
+      }
+      this.foldPrepare(w, res, this.llamaTag(llama));
+      if (w.state !== 'ready') throw new Error(`${w.name} could not get ${modelName} ready (${w.why ?? w.state}): nothing was loaded`);
+    }));
+
+    // what crosses, asked again now that the pieces are there (or are not)
+    const modelFacts = { name: modelName, sha256, size };
+    this.askWire(view, workers, modelFacts, req.agreed);
+
+    // (4) the split: the rewrite on per worker where its /prepare said small
+    const pl = planned.plan;
+    const ref: ModelRef = { url: 'file://' + file, sha256, size, name: path.basename(file), ctx };
+    const askRewrite = new Set(workers.filter((w) => w.state === 'ready' && w.small).map((w) => w.peer.id));
+    const lastSent = new Map<string, number>();
+    const tell = (setup: SplitSetup, final = false) => {
+      for (const t of setup.tunnels) {
+        const w = workers.find((x) => x.peer.id === t.peer.id);
+        if (!w) continue;
+        const n = t.sent();
+        if (!final && Math.abs(n - (lastSent.get(t.peer.id) ?? -1)) < 0.05 * MB) continue;
+        lastSent.set(t.peer.id, n);
+        // (5) D2: what crosses, as it crosses
+        say({ phase: 'sent', got: n, total: w.part, line: `sent ${mbText(n)} MB to ${w.name}` });
+      }
+    };
+    const attempt = async (rewrite: boolean): Promise<{ setup: SplitSetup; cluster: Cluster }> => {
+      const setup = await openSplit(planned, { identity: common.identity, roads: common.roads, log: common.log, makeTunnel: this.opts.splitTunnel, rewrite: (p) => rewrite && askRewrite.has(p.id) });
+      lastSent.clear();
+      // a road that is not this wi-fi carries at most what was shown, or just under what would have
+      // been asked: a worker that said less than it takes ends the load instead
+      let over: string | null = null;
+      const timer = setInterval(() => {
+        for (const t of setup.tunnels) {
+          const w = workers.find((x) => x.peer.id === t.peer.id);
+          if (!w || over || w.road === 'lan' || w.road === 'here') continue;
+          if (t.sent() <= (w.predicted ?? 0) * YES_SLACK + WIRE_ASK_BYTES) continue;
+          over = `${w.name} was sent ${mbText(t.sent())} MB over the internet, more than the ${mbText(w.predicted ?? 0)} MB it said it needs: stopped, nothing was loaded`;
+          setup.close().catch(() => {});
+        }
+        tell(setup);
+      }, this.opts.wireMs ?? 1000);
+      try {
+        const cluster = await openApart({ ...common, model: ref, peers: [], localModelFile: file, llama, startBackend: (fl, c) => startSplitServer(llama, fl, c, setup, common.log) });
+        if (over) { await cluster.close().catch(() => {}); throw new Error(over); }
+        return { setup, cluster };
+      } catch (e) {
+        await setup.close().catch(() => {});
+        if (over) throw new Error(over);
+        (e as { rewrote?: boolean }).rewrote = setup.tunnels.some((t) => t.rewrite);
+        throw e;
+      } finally { clearInterval(timer); }
+    };
+    let run: { setup: SplitSetup; cluster: Cluster };
+    try { run = await attempt(true); } catch (e) {
+      if (signal.aborted || !(e as { rewrote?: boolean }).rewrote) throw e;
+      // one line, not too long: llama-server's own words can run over several
+      const reason = (e as Error).message.replace(/\s+/g, ' ').trim().slice(0, 200);
+      common.log(`split with the rewrite failed (${reason}): loading again without it`);
+      this.askWire(view, workers, modelFacts, req.agreed, false);
+      say({ phase: 'retry', line: 'the short way failed: loading the old way' });
+      run = await attempt(false);
+      plan.push(shortWayFailed(reason, mbText(run.setup.tunnels.reduce((a, t) => a + t.sent(), 0))));
+    }
+    this.extraClose.push(run.setup.close);
+    tell(run.setup, true);
+    // the parts, each with its road and what crossed to it; D2 in the plan
+    const wire = new Map(run.setup.tunnels.map((t) => [t.peer.id, t]));
+    const parts: Part[] = [
+      { id: 'local', name: 'this computer', local: true, mb: pl.localMb, layers: pl.localLayers ?? 0, road: 'here', wireMb: null },
+      ...pl.used.map((u) => {
+        const t = wire.get(u.id);
+        const w = workers.find((x) => x.peer.id === u.id);
+        return { id: u.id, name: u.named ? u.name : publicName(u.name), local: false, mb: u.assignedMb, layers: u.layers, road: w?.road ?? roadKindOf(u), wireMb: t ? Math.round((t.sent() / MB) * 10) / 10 : null };
+      }),
+    ];
+    // who takes how much and on what, who is left out and why, the estimate as a range (planner.ts)
+    const groups = groupPeers(readPeers(this.file()));
+    const anchorName = (fp: string) => this.deviceByFp(groups, fp)?.name ?? null;
+    for (const l of explainPlan(pl, modelName, (p) => (p.named ? p.name : publicName(p.name)), run.setup.localGpu, anchorName)) plan.push(l);
+    if (!pl.used.length && pl.skipped.length) plan.push('no device answered on its rpc channel: the model runs here alone.');
+    if (req.all === true) plan.push('every device you picked holds a part, even where fewer would be faster.');
+    for (const w of workers) {
+      const t = wire.get(w.peer.id);
+      if (t) for (const l of this.wireLines(w, t.sent(), t.rewrite, t.stats()?.off ?? null)) plan.push(l);
+    }
+    const est = pl.used.length ? { perTokenMs: pl.est.perTokenMs, netMsPerToken: pl.est.netMsPerToken, k: pl.computeScale ?? 1 } : null;
+    return { cluster: run.cluster, file, size, mmproj, parts, learnKey: f.learnKey, bw: f.bw, est };
+  }
+
+  // D2, after the load: what crossed to one worker and what came from its own disk; when more
+  // than half its part crossed, that it did not load from its own disk, and why
+  private wireLines(w: WorkerFacts, sent: number, rewrite: boolean, off: string | null): string[] {
+    const n = mbText(sent), m = mbText(Math.max(0, w.part - sent));
+    const out = [
+      w.state === 'old app' ? `${w.name}: ${n} MB crossed.`
+        : rewrite ? `${w.name}: ${n} MB crossed (pieces under 64 KB and the protocol's own words); ${m} MB came from its own disk.`
+        : `${w.name}: ${n} MB crossed (pieces under 10 MB always do); ${m} MB came from its own disk.`,
+    ];
+    if (w.part > 0 && sent > 0.5 * w.part) {
+      const why = w.state === 'old app' ? 'its app cannot load from its own file yet'
+        : w.unfilled ? 'it keeps pieces only of models in kula\'s list, or for a device marked as the same person\'s there'
+        : `the pieces kula prepared there were not used (${off?.replace(/\s+/g, ' ').trim().slice(0, 200) || 'its kula may be older than this one: update kula there'})`;
+      out.push(`${w.name} did not load from its own disk: ${why}.`);
+    }
+    return out;
+  }
+
+  // D3: three words to repeat, on every device of the load, at temperature 0 with a fresh context.
+  // Straight to the cluster: no usage, no chat, no learned speed, no note; each device's own
+  // count and speed are put back as they were.
+  private async askCheck(cluster: Cluster, signal: AbortSignal): Promise<LoadCheck> {
+    const ms = this.opts.checkMs ?? 120000;
+    const q = testQuestion();
+    const out: { name: string; j: LoadCheck }[] = [];
+    for (const d of cluster.devices) {
+      if (signal.aborted) break;
+      const was = { tps: d.tps, done: d.done };
+      const ac = new AbortController();
+      const relay = () => ac.abort();
+      signal.addEventListener('abort', relay, { once: true });
+      let late = false;
+      const t = setTimeout(() => { late = true; ac.abort(); }, ms);
+      try {
+        const r = await cluster.chat([{ role: 'user', content: q.prompt }], () => {}, { maxTokens: 1024, temperature: 0, reset: true, think: false, device: d.id, signal: ac.signal });
+        const j = judge(r.text, q.words);
+        // a thinking model that spent all its words on thinking gave no answer to judge
+        if (!j.ok && /<think>/i.test(r.text) && !stripThink(r.text).trim()) { out.push({ name: d.name, j: { ok: null, line: 'could not confirm: the model was still thinking when its words ran out.' } }); continue; }
+        out.push({ name: d.name, j: late && !j.ok ? { ok: null, line: `could not confirm: the test question got no answer in ${Math.round(ms / 1000)} s.` } : j });
+      } catch (e) {
+        out.push({ name: d.name, j: late ? { ok: null, line: `could not confirm: the test question got no answer in ${Math.round(ms / 1000)} s.` } : { ok: false, line: `it does not work: the test question failed (${(e as Error).message}).` } });
+      } finally {
+        clearTimeout(t);
+        signal.removeEventListener('abort', relay);
+        d.tps = was.tps;
+        d.done = was.done;
+      }
+    }
+    if (!out.length) return { ok: null, line: 'could not confirm: no device was asked.' };
+    if (out.length === 1) return out[0].j;
+    if (out.every((x) => x.j.ok === true)) return { ok: true, line: `it works on all ${out.length} devices: each repeated "${q.words.join(' ')}".` };
+    const bad = out.filter((x) => x.j.ok !== true);
+    return { ok: bad.some((x) => x.j.ok === false) ? false : null, line: bad.map((x) => `${x.name}: ${x.j.line}`).join(' ') };
+  }
+
+  // A split asked for while a model runs, looked at before that model is let go, planned with the
+  // memory it gives back: the line it is refused with, or null to go on. A look that cannot be
+  // done refuses too (it throws). Only a check that fails on nothing but devices the running model
+  // uses, and which gave no answer (a wrong file or version is an answer), is left to the load
+  // itself, which looks again once that model is gone.
+  private async refusedBefore(r: Resolved, req: LoadRequest, say: (e: LoadEvent) => void, signal: AbortSignal): Promise<string | null> {
+    const running = this.loaded;
+    const inUse = new Set([...(running?.devices ?? []), ...(running?.parts ?? [])].filter((d) => !d.local).map((d) => d.id));
+    let view: PreflightView;
+    try { view = (await this.splitFacts({ r, agreed: req.agreed, say, signal, log: (s) => this.log(s), backMb: this.givesBack() })).view; } catch (e) {
+      if (signal.aborted) throw e;
+      const why = (e as Error).message;
+      throw new Error(why.startsWith('too big') && running ? `${why}. ${running.model.name} is still running: unload it first to try anyway` : why);
+    }
+    const noAnswer = (id: string) => view.devices.find((d) => d.id === id)?.file === 'error';
+    for (const c of view.checks) if (!c.ok && c.devices.length && c.devices.every((id) => inUse.has(id) && noAnswer(id))) c.ok = true;
+    view.ok = view.checks.every((c) => c.ok);
+    view.refused = refusalOf(view);
+    if (view.refused) this.lastPreflight = view;
+    return view.refused;
+  }
+
+  // o.by: who asked when it was not the page's own load button: refused for a missing yes, the
+  // request stays in the status for the page to ask (asks). o.alone: resolveLoad.
+  async load(req: LoadRequest, emit: (e: LoadEvent) => void, o: { by?: LoadAsk['by']; alone?: boolean } = {}): Promise<Status> {
+    if (this.loading) throw new Error('already loading: wait, or stop it');
+    const resolved = await this.resolveLoad(req, o.alone);
+    const { mode, cat, localOnly, ctx, llama, peers, reached, exact, hereToo } = resolved;
+    const stops = this.stops;
+    while (this.preLook) await this.stopLook();
+    if (this.stops !== stops) throw new Error('stopped');
+    if (this.loading) throw new Error('already loading: wait, or stop it');
 
     const ac = new AbortController();
     this.loadAbort = ac;
@@ -1844,7 +2606,18 @@ export class Engine {
       emit(e);
     };
     const plan: string[] = [];
+    this.lastPreflight = null;
+    this.asks = null;
+    let letGo = false;   // the model that was running is gone: until then a failure leaves it as it is
     try {
+      if (mode === 'split' && this.loaded) {
+        const no = await this.refusedBefore(resolved, req, say, ac.signal);
+        if (ac.signal.aborted) throw new Error('stopped');
+        if (no) throw new Error(no);
+        this.lastPreflight = null;
+      }
+      letGo = true;
+      this.check = null;
       await this.unload(true);
       if (reached.length) plan.push(`reached ${reached.join(', ')}.`);
       say({ phase: 'probe', line: peers.length ? `looking for ${peers.map((p) => p.name).join(', ')}` : 'starting here' });
@@ -1900,6 +2673,11 @@ export class Engine {
         }
         cluster = await openApart({ ...common, model: ref, peers, localModelFile: localFile, llama, startBackend: this.opts.startBackend });
         file = m.file; size = m.size;
+      } else if (mode === 'split') {
+        // D1-D4 (24.11.2026): the facts, the preflight, each worker's /prepare, then the split
+        const s = await this.loadSplit({ req, cat, localOnly, ctx, llama, peers, plan, say, onProgress, common, modelName });
+        cluster = s.cluster; file = s.file; size = s.size; mmproj = s.mmproj;
+        splitParts = s.parts; learnKey = s.learnKey; learnBw = s.bw; learnSplitEst = s.est;
       } else {
         file = localOnly ? localOnly.file : await this.ensureLocal(cat!, say, ac.signal);
         size = fs.statSync(file).size;
@@ -1914,54 +2692,19 @@ export class Engine {
         say({ phase: 'checking', device: 'this computer', line: 'hashing the file' });
         const sha256 = cat?.sha256 ?? await sha256File(file);
         const ref: ModelRef = { url: 'file://' + file, sha256, size, name: path.basename(file), ctx };
-        if (mode === 'here') {
-          plan.push(`${modelName} runs on this computer alone (llama-server on 127.0.0.1).`);
-          if (mmproj) plan.push(`it sees photos: its image encoder (${path.basename(mmproj)}) is loaded next to it, so a photo goes straight to it.`);
-          cluster = await openApart({ ...common, model: ref, peers: [], localModelFile: file, localMmproj: mmproj, llama, startBackend: this.opts.startBackend });
-        } else {
-          let bwMeasured = true;
-          const bw = await (this.opts.bandwidth ?? (() => measureBandwidth().catch(() => { bwMeasured = false; return 4; })))();
-          // this computer's memory speed at this load, in the plan lines (the 19/9 outlier: is it the reading?)
-          plan.push(bwMeasured ? `this computer's memory speed: ${Math.round(bw * 10) / 10} GB/s, measured at this load.` : `this computer's memory speed could not be measured at this load: ${bw} GB/s assumed.`);
-          // only the hosted relay is left out (it carries the api channel only); a device over the
-          // internet or through an anchor is measured along its road and planned like any other,
-          // and the plan says how each is reached and what its link costs (far split, 16.11.2026)
-          let near = peers.filter((p) => !p.relay);
-          // a device never measured is measured now, all at once (a second or so): a split plans
-          // with each one's real network, phones and computers alike
-          const unmeasured = near.filter((p) => !p.link);
-          if (unmeasured.length) {
-            say({ phase: 'checking', device: 'the network', line: `measuring the network to ${unmeasured.length} device${unmeasured.length === 1 ? '' : 's'}` });
-            await Promise.all(unmeasured.map((p) => this.measure(p.id).catch(() => null)));
-            const book = readPeers(this.file());
-            near = near.map((p) => ({ ...p, link: findPeer(book, p.id)?.link ?? p.link }));
-          }
-          learnBw = bw;
-          const modelKey = cat?.id ?? `local:${localOnly!.name}`;
-          learnKey = splitKey(modelKey, near.map((p) => p.id));
-          const known = readSpeeds();
-          for (const p of peers.filter((p) => p.relay)) plan.push(`${p.name} is far away (relay): split needs the lan, so it is left out.`);
-          let setup;
-          try {
-            // each worker with its own measured link (planner.ts workerNet): a near and a far worker
-            // each pay their own round trips
-            setup = await prepareSplit({ model: simModelOf(file), ctx, localFreeMb: freeRamMB(), localBw: bw, peers: near, roads: common.roads, localGpu: hasLocalGpu(llama), localEff: known.devices.self?.eff, localLearned: known.devices.self !== undefined, peerEff: Object.fromEntries(near.map((p) => [p.id, known.devices[p.id]?.eff])), seenTps: known.splits[learnKey]?.tps ?? null, computeScale: known.splits[learnKey]?.k ?? null, share: true, all: req.all === true, probeMs: common.probeMs, log: common.log, identity: common.identity });
-            if (setup.plan.used.length) learnSplitEst = { perTokenMs: setup.plan.est.perTokenMs, netMsPerToken: setup.plan.est.netMsPerToken, k: setup.plan.computeScale ?? 1 };
-          } catch (e) {
-            if (e instanceof TooBig) throw new Error(`too big: the model needs about ${e.needMb} MB, these devices offer ${e.totalMb} MB`);
-            throw e;
-          }
-          this.extraClose.push(setup.close);
-          const pl = setup.plan;
-          splitParts = [{ id: 'local', name: 'this computer', local: true, mb: pl.localMb, layers: pl.localLayers ?? 0 }, ...pl.used.map((u) => ({ id: u.id, name: u.named ? u.name : publicName(u.name), local: false, mb: u.assignedMb, layers: u.layers }))];
-          // who takes how much and on what, who is left out and why, the estimate as a range (planner.ts)
-          const groups = groupPeers(readPeers(this.file()));
-          const anchorName = (fp: string) => this.deviceByFp(groups, fp)?.name ?? null;
-          for (const l of explainPlan(pl, modelName, (p) => (p.named ? p.name : publicName(p.name)), setup.localGpu, anchorName)) plan.push(l);
-          if (!pl.used.length && pl.skipped.length) plan.push('no device answered on its rpc channel: the model runs here alone.');
-          if (req.all === true) plan.push('every device you picked holds a part, even where fewer would be faster.');
-          cluster = await openApart({ ...common, model: ref, peers: [], localModelFile: file, llama, startBackend: (f, c) => startSplitServer(llama, f, c, setup!, common.log) });
-        }
+        plan.push(`${modelName} runs on this computer alone (llama-server on 127.0.0.1).`);
+        if (mmproj) plan.push(`it sees photos: its image encoder (${path.basename(mmproj)}) is loaded next to it, so a photo goes straight to it.`);
+        cluster = await openApart({ ...common, model: ref, peers: [], localModelFile: file, localMmproj: mmproj, llama, startBackend: this.opts.startBackend });
+      }
+      // D3: a short test question, for every load, before the model is handed to the page: never a
+      // chat, never counted (usage), never learned from, never in the brain's notes
+      if (this.checkOn()) {
+        say({ phase: 'check', line: 'asking it a short test question' });
+        const stopCheck = new AbortController();
+        const relay = () => stopCheck.abort();
+        ac.signal.addEventListener('abort', relay, { once: true });
+        try { this.check = await this.askCheck(cluster, stopCheck.signal); } finally { ac.signal.removeEventListener('abort', relay); }
+        if (ac.signal.aborted) { await cluster.close().catch(() => {}); throw new Error('stopped'); }
       }
       this.stamp(cluster.stamped);
       for (const r of cluster.stamped) this.reach.set(r.id, { r: { ok: !cluster.skipped.some((s) => s.peer?.id === r.id) }, at: Date.now() });
@@ -1980,9 +2723,13 @@ export class Engine {
       emit({ done: true, status: st });
       return st;
     } catch (e) {
-      for (const c of this.extraClose.splice(0)) await c().catch(() => {});
       const msg = ac.signal.aborted ? 'stopped' : (e as Error).message;
-      this.plan = plan;
+      if (letGo) {
+        for (const c of this.extraClose.splice(0)) await c().catch(() => {});
+        this.plan = plan;
+      }
+      const pf = this.lastPreflight as PreflightView | null;
+      if (o.by && pf?.ok && pf.unagreed.length && pf.refused === msg) this.asks = { at: Date.now(), by: o.by, req: structuredClone(req), view: structuredClone(pf) };
       this.note(`load failed: ${msg}`);
       throw new Error(msg);
     } finally {
@@ -1997,11 +2744,12 @@ export class Engine {
     const was = this.loaded;
     this.cluster = null;
     this.loaded = null;
+    this.asks = null;
     this.awakeHold?.stop();
     this.awakeHold = null;
     if (c) await c.close().catch(() => {});
     for (const x of this.extraClose.splice(0)) await x().catch(() => {});
-    if (was && !quiet) { this.plan = []; this.note(`unloaded ${was.model.name}`); }
+    if (was && !quiet) { this.plan = []; this.check = null; this.note(`unloaded ${was.model.name}`); }
   }
 
   // ---- chat
@@ -2086,7 +2834,7 @@ export class Engine {
       // a split whose device went away (asleep, wi-fi gone, kula closed there): load again
       // without it and, when nothing of the answer was shown yet, answer again
       if (!ac.signal.aborted && loaded.mode === 'split' && !o.retried) {
-        const gone = await this.recoverSplit(loaded).catch(() => null);
+        const gone = await this.recoverSplit(loaded);
         if (gone) {
           // this attempt is over: the nested answer below is the one thinking now (answering) and
           // the one the brain's card stops (stopAnswer), never this frozen one
@@ -2166,22 +2914,29 @@ export class Engine {
   }
 
   // The devices of a split that no longer answer on their rpc channel; when there are any,
-  // the model is loaded again with the others (or here alone) and their names come back.
+  // the model is loaded again with the others (or here alone) and their names come back. null: every
+  // device answers, or nobody could look. A model that cannot be loaded again throws, saying who went and why.
   private async recoverSplit(loaded: NonNullable<Engine['loaded']>): Promise<string | null> {
     const ids = (loaded.parts ?? []).filter((x) => !x.local).map((x) => x.id);
     if (!ids.length || !this.lastLoad) return null;
     const file = this.file();
     const peers = ids.map((id) => findPeer(readPeers(file), id)).filter((p): p is Peer => !!p);
-    const probes = await probePeers(peers, this.opts.probeMs ?? 2000, ['rpc'], undefined, this.roads());
+    const probes = await probePeers(peers, this.opts.probeMs ?? 2000, ['rpc'], undefined, this.roads()).catch(() => []);
     const gone = probes.filter((r) => !r.rpc.ok);
     if (!gone.length) return null;
     const names = gone.map((r) => (r.peer.named ? r.peer.name : publicName(r.peer.name))).join(', ');
     for (const r of gone) this.reach.set(r.peer.id, { r: { ok: false, reason: (r.rpc as { reason: string }).reason }, at: Date.now() });
-    const keep = new Set(gone.map((r) => r.peer.id));
-    const rest = Array.isArray(this.lastLoad.peers) ? (this.lastLoad.peers as unknown[]).map(String).filter((id) => !keep.has(id)) : [];
+    // the request may name a device by another of its roads than the one the split used: the whole
+    // device goes, else the exact load below would refuse because of the one that just left
+    const groups = groupPeers(readPeers(file));
+    const left = new Set(gone.flatMap((r) => [r.peer.id, ...(r.peer.aka ?? []), ...(groupOf(groups, r.peer.id) ?? []).flatMap((p) => [p.id, ...(p.aka ?? [])])]));
+    const last = this.lastLoad;
+    const rest = Array.isArray(last.peers) ? (last.peers as unknown[]).map(String).filter((id) => !left.has(id)) : [];
     this.note(`${names} stopped answering in the split: loading the model again ${rest.length ? 'without it' : 'on this computer alone'}`);
     await this.unload(true);
-    await this.load({ ...this.lastLoad, peers: rest }, () => {});
+    try { await this.load({ ...last, peers: rest }, () => {}, { by: 'recover', alone: !rest.length }); } catch (e) {
+      throw new Error(`${names} stopped answering, and the model could not go on without it: ${(e as Error).message}`);
+    }
     return names;
   }
 
@@ -2338,7 +3093,9 @@ export class Engine {
 
   // Stops every answer in flight and a load that is still running.
   stop(): number {
-    const n = this.chats.size + (this.loadAbort ? 1 : 0);
+    const n = this.chats.size + (this.loadAbort ? 1 : 0) + (this.preLook ? 1 : 0);
+    this.preLook?.ac.abort();
+    this.stops++;
     for (const c of this.chats) c.abort();
     this.loadAbort?.abort();
     return n;
@@ -2346,6 +3103,7 @@ export class Engine {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.preLook?.ac.abort();
     if (this.watchTimer) clearTimeout(this.watchTimer);
     this.watchTimer = null;
     await this.unload(true);

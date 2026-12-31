@@ -20,6 +20,7 @@ progress log and a few pages written on Turkish branches are in Turkish (marked 
 | [AUDIT.md](AUDIT.md) | beyin v0, the auditor: ledger format, keys, checks, verifying a chain, the audit page |
 | [NIGHT.md](NIGHT.md) | the night: conditions, scheduler, jobs, the morning report, the limits |
 | [NODE.md](NODE.md) | kula-node: install, commands, running a cluster from a computer, the dashboard, beyond the local network |
+| [BAGLANTI.md](BAGLANTI.md) *tr* | the connection architecture decided on 24.11.2026 (partly built, not yet tried between two real devices): decisions, rules per layer, the steps in order |
 | [RELAY.md](RELAY.md) *tr* | kula-relay: two devices behind NAT, the protocol, limits, deployment |
 | [PLANNER.md](PLANNER.md) *tr* | the split planner and the apart dispatcher, the simulator and its calibration |
 | [BACKEND.md](BACKEND.md) *tr* | the night on the server: schema, row-level rules, privacy, edge functions, the ledger plan |

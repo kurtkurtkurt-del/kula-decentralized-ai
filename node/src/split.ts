@@ -4,7 +4,7 @@
 // local device is the first entry of the split and llama.cpp keeps the last
 // layers on the main device. Before any of that a 2 s probe drops the peers
 // that do not answer: ggml_backend_rpc_add_server aborts on a dead address.
-import { Tunnel } from './gate.js';
+import { Tunnel, type Channel, type Dialer, type TlsClient } from './gate.js';
 import { planWithProbe, MB, type Plan, type ProbeFn } from './planner.js';
 import { guessShape } from './gguf.js';
 import { peerTls, type Peer } from './peers.js';
@@ -17,9 +17,37 @@ import type { SimModel, SimNet } from './sim.js';
 
 type Log = (s: string) => void;
 
+// The tunnel rewrite (docs/BAGLANTI.md H2, decision D2 of 24.11.2026): a tunnel built with
+// `{ rewrite: true }` asks the worker for each small piece by its hash before sending it, and
+// counts in sent() only what crossed. It is turned on per worker, only when that worker's
+// /prepare said it has the small pieces too (`small: true`). Older builds of gate.ts have no
+// such option: rewriteSupported() is false there and every tunnel goes the old way.
+export interface RewriteStats { asked: number; hits: number; misses: number; off: string | null }
+export interface SplitTunnel {
+  peer: Peer;
+  port: number;
+  close(): Promise<void>;
+  sent(): number;                    // bytes this computer sent to the worker through it so far
+  rewrite: boolean;                  // asked for the rewrite (and gate.ts has it)
+  stats(): RewriteStats | null;      // the rewrite's counters; null without the rewrite
+}
+// what openSplit needs of a tunnel (gate.ts Tunnel, or a test's stand in)
+export interface TunnelLike { listen(localPort?: number): Promise<number>; close(): Promise<void>; sent?(): number; rewriteStats?(): RewriteStats }
+export type MakeTunnel = (peer: Peer, o: { dial: Dialer | null; tls: TlsClient | null; rewrite: boolean }) => TunnelLike;
+
+type OverWith = (dial: Dialer, secret: string, channel: Channel, tls: TlsClient | null, o?: { rewrite?: boolean }) => Tunnel;
+type NewWith = new (host: string, port: number, secret: string, channel: Channel, tls: TlsClient | null, o?: { rewrite?: boolean }) => Tunnel;
+/** whether this build's Tunnel can rewrite (gate.ts has rewriteStats) */
+export const rewriteSupported = (): boolean => typeof (Tunnel.prototype as unknown as { rewriteStats?: unknown }).rewriteStats === 'function';
+// the default: gate.ts's Tunnel, along the device's road, with the rewrite only when asked and there
+export const gateTunnel: MakeTunnel = (u, o) => {
+  const rw = o.rewrite && rewriteSupported() ? { rewrite: true } : undefined;
+  return o.dial ? (Tunnel.over as OverWith)(o.dial, u.secret, 'rpc', o.tls, rw) : new (Tunnel as unknown as NewWith)(u.host, u.port, u.secret, 'rpc', o.tls, rw);
+};
+
 export interface SplitSetup {
   plan: Plan;
-  tunnels: { peer: Peer; port: number; close(): Promise<void> }[];
+  tunnels: SplitTunnel[];
   rpcArg: string;        // "127.0.0.1:p1,127.0.0.1:p2"
   tensorSplitArg: string; // "11,17" (layers per device, in llama.cpp's device order)
   ngl: number;            // -ngl: 99, or fewer to keep the first layers on this computer's processor
@@ -55,6 +83,10 @@ export interface SplitOptions {
   seenTps?: number | null;
   // the compute scale this split's answers showed (learn.ts splitScale; planner.ts PlanInput)
   computeScale?: number | null;
+  // per worker: open its rpc tunnel with the rewrite (only when its /prepare said small: true)
+  rewrite?: (peer: Peer) => boolean;
+  // tests: how a worker's rpc tunnel is made; default gate.ts's Tunnel (gateTunnel)
+  makeTunnel?: MakeTunnel;
 }
 
 // ---- the plan in llama.cpp's terms (15.11.2026) -------------------------------------------
@@ -99,6 +131,32 @@ export function llamaLayers(tensorSplit: number[], nLayers: number, ngl: number)
   return { cpu, devices };
 }
 
+// The same assignment as llamaLayers, as block ranges: per device (llama.cpp's order) the first
+// and last slot it holds (null when none) and whether the last slot is the output layer (slot
+// nLayers). A worker's /prepare is told its blocks from this (blk.N for slot N).
+export interface SlotRange { from: number | null; to: number | null; count: number; output: boolean }
+export function llamaBlocks(tensorSplit: number[], nLayers: number, ngl: number): { cpu: number; devices: SlotRange[] } {
+  const sum = tensorSplit.reduce((a, b) => a + b, 0);
+  let run = 0;
+  const cut = tensorSplit.map((x) => Math.fround((run += x) / sum));
+  const start = Math.max(nLayers + 1 - ngl, 0);
+  const act = Math.min(ngl, nLayers + 1);
+  const devices: SlotRange[] = tensorSplit.map(() => ({ from: null, to: null, count: 0, output: false }));
+  let cpu = 0;
+  for (let il = 0; il <= nLayers; il++) {
+    if (il < start || il - start >= act) { cpu++; continue; }
+    const f = Math.fround((il - start) / act);
+    let d = cut.findIndex((c) => c > f);
+    if (d < 0) d = cut.length - 1;
+    const r = devices[d];
+    if (r.from === null) r.from = il;
+    r.to = il;
+    r.count++;
+    if (il === nLayers) r.output = true;
+  }
+  return { cpu, devices };
+}
+
 // whether this computer's llama.cpp lists a gpu (MTL0, CUDA0, Vulkan0, …; BLAS and CPU are not
 // devices in its list), asked once per binary
 const gpuCache = new Map<string, boolean>();
@@ -117,35 +175,61 @@ export function hasLocalGpu(llama: LlamaBinaries | null): boolean {
   return yes;
 }
 
-// Plans and opens the tunnels. Throws TooBig when even together it does not fit.
-export async function prepareSplit(opts: SplitOptions): Promise<SplitSetup> {
+// The plan alone (the probe of each worker's rpc channel, then the planner), and llama.cpp's
+// split of it with each device's blocks: what a preflight needs before anything is opened.
+export interface SplitPlanned { plan: Plan; model: SimModel; split: LlamaSplit; blocks: SlotRange[]; localGpu: boolean }
+export async function planForSplit(opts: SplitOptions): Promise<SplitPlanned> {
   const log = opts.log ?? (() => {});
   if (!opts.model && !opts.modelBytes) throw new Error('prepareSplit: need model or modelBytes');
   const model = opts.model ?? (() => { const g = guessShape(opts.modelBytes!); return { id: 'model', fileMb: opts.modelBytes! / MB, layers: g.layers, hidden: g.hidden, vocab: g.vocab, bytesPerParam: g.bytesPerParam, kvMbPer1k: g.kvMbPer1k }; })();
   const plan = await planWithProbe({ model, ctx: opts.ctx ?? 2048, localFreeMb: opts.localFreeMb, localBw: opts.localBw, localEff: opts.localEff, net: opts.net, localTps: opts.localTps, peerTps: opts.peerTps, peerEff: opts.peerEff, localLearned: opts.localLearned, seenTps: opts.seenTps, computeScale: opts.computeScale, wanted: opts.peers, share: opts.share ?? true, all: opts.all, timeoutMs: opts.probeMs ?? 2000, probe: opts.probe, identity: opts.identity, roads: opts.roads });
   for (const s of plan.skipped) log(`${s.peer.name}: skipped, ${s.why}`);
   log(`split plan: asked ${opts.peers.map((p) => p.name).join(', ') || 'none'}${opts.all ? ' (all of them)' : ''}; parts for ${plan.used.map((u) => `${u.name} ${u.assignedMb} MB`).join(', ') || 'nobody'}`);
-  const tunnels: SplitSetup['tunnels'] = [];
+  const localGpu = opts.localGpu ?? true;
+  const split = llamaSplit(plan, model.layers, localGpu);
+  const blocks = plan.used.length ? llamaBlocks(split.tensorSplit, model.layers, split.ngl).devices : [];
+  return { plan, model, split, blocks, localGpu };
+}
+
+// Opens a planned split's rpc tunnels, each along its device's road, the rewrite on where
+// opts.rewrite says so (and the tunnel can).
+export async function openSplit(planned: SplitPlanned, opts: Pick<SplitOptions, 'identity' | 'roads' | 'log' | 'rewrite' | 'makeTunnel'>): Promise<SplitSetup> {
+  const log = opts.log ?? (() => {});
+  const { plan } = planned;
+  const tunnels: SplitTunnel[] = [];
   const who = opts.roads ?? opts.identity;
-  for (const u of plan.used) {
-    // the rpc channel follows the device's road (lan, internet or an anchor), as the api one does
-    const tls = opts.identity ? peerTls(u, opts.identity) : null;
-    const t = who ? Tunnel.over(roadDialer(u, who), u.secret, 'rpc', tls) : new Tunnel(u.host, u.port, u.secret, 'rpc', tls);
-    const port = await t.listen();
-    tunnels.push({ peer: u, port, close: () => t.close() });
-    log(`${u.name}: rpc tunnel 127.0.0.1:${port}, ${u.assignedMb} MB, ${roadWords(u)}`);
+  const make = opts.makeTunnel ?? gateTunnel;
+  try {
+    for (const u of plan.used) {
+      // the rpc channel follows the device's road (lan, internet or an anchor), as the api one does
+      const tls = opts.identity ? peerTls(u, opts.identity) : null;
+      const rewrite = !!opts.rewrite?.(u) && (!!opts.makeTunnel || rewriteSupported());
+      const t = make(u, { dial: who ? roadDialer(u, who) : null, tls, rewrite });
+      const port = await t.listen();
+      tunnels.push({
+        peer: u, port, close: () => t.close(), rewrite,
+        sent: () => (typeof t.sent === 'function' ? t.sent() : 0),
+        stats: () => (rewrite && typeof t.rewriteStats === 'function' ? t.rewriteStats() : null),
+      });
+      log(`${u.name}: rpc tunnel 127.0.0.1:${port}, ${u.assignedMb} MB, ${roadWords(u)}${rewrite ? ', small pieces asked for by hash' : ''}`);
+    }
+  } catch (e) {
+    for (const t of tunnels) await t.close().catch(() => {});
+    throw e;
   }
   log(`this computer: ${plan.localMb} MB${plan.fitsAlone ? ' (the model would fit here alone)' : ''}`);
   return {
     plan,
     tunnels,
     rpcArg: tunnels.map((t) => `127.0.0.1:${t.port}`).join(','),
-    ...(() => {
-      const ls = llamaSplit(plan, model.layers, opts.localGpu ?? true);
-      return { tensorSplitArg: ls.tensorSplit.join(','), ngl: ls.ngl, localGpu: opts.localGpu ?? true };
-    })(),
+    tensorSplitArg: planned.split.tensorSplit.join(','), ngl: planned.split.ngl, localGpu: planned.localGpu,
     close: async () => { for (const t of tunnels) await t.close(); },
   };
+}
+
+// Plans and opens the tunnels. Throws TooBig when even together it does not fit.
+export async function prepareSplit(opts: SplitOptions): Promise<SplitSetup> {
+  return openSplit(await planForSplit(opts), opts);
 }
 
 // The llama-server arguments for a split: the same as apart plus --rpc and

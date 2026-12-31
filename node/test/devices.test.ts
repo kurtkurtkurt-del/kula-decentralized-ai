@@ -16,7 +16,7 @@ import { EventEmitter } from 'node:events';
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'kula-devices-home-'));
 process.env.KULA_NODE_HOME = HOME;
 
-const { groupPeers, bestRoute, hostQr, parseHostQr, HOST_PIN_TTL_MS } = await import('../src/ui/devices.ts');
+const { groupPeers, groupOf, bestRoute, hostQr, parseHostQr, HOST_PIN_TTL_MS } = await import('../src/ui/devices.ts');
 const { Engine } = await import('../src/ui/engine.ts');
 const { startUi } = await import('../src/ui/server.ts');
 const { ChatStore } = await import('../src/ui/store.ts');
@@ -100,6 +100,22 @@ test('records with one certificate (or one worker id) are one device; the cable 
   assert.equal(bestRoute(g, st({ 'cable:R3C': { plugged: true, ok: false }, 'w-1': { ok: true } })).id, 'w-1', 'plugged but the cable failed while the wi-fi answers');
   assert.equal(bestRoute([cable, viaWid], st({ 'cable:R3C': { plugged: false } })).id, 'relay:123456');
   assert.equal(bestRoute([cable], st({ 'cable:R3C': { plugged: false } })).id, 'cable:R3C', 'only a cable: it, unplugged');
+});
+
+test('two phones, each a cable and a wi-fi record, are two rows of two roads; an id merged away by the tidy still finds its row', () => {
+  const book = [
+    rec({ id: 'cable:S1', host: '127.0.0.1', port: 41001, cable: { serial: 'S1' }, wid: 'w-1' }),
+    rec({ id: 'cable:S2', host: '127.0.0.1', port: 41002, cable: { serial: 'S2' }, wid: 'w-2', fp: FP_B }),
+    rec({ id: 'w-1', wid: 'w-1', host: '10.0.0.11' }),
+    rec({ id: 'w-2', wid: 'w-2', host: '10.0.0.12', fp: FP_B }),
+  ];
+  const groups = groupPeers(book);
+  assert.deepEqual(groups.map((g) => g.map((p) => p.id)), [['cable:S1', 'w-1'], ['cable:S2', 'w-2']]);
+  assert.equal(groupOf(groups, 'w-2')?.[0].id, 'cable:S2');
+  // the tidy merged a duplicate wi-fi road '10.0.0.11:50551' into w-1 (peerbook.ts): its id is in aka
+  const merged = groupPeers([book[0], { ...book[2], aka: ['10.0.0.11:50551'] }]);
+  assert.equal(groupOf(merged, '10.0.0.11:50551')?.[0].id, 'cable:S1');
+  assert.equal(groupOf(merged, 'nope'), null);
 });
 
 test('the host qr: kula-host v1 with this computer\'s certificate and a 16 hex one-time code; the phone\'s reading refuses an expired or odd one', () => {

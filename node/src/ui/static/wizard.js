@@ -10,7 +10,8 @@
 //                                                          └─ hotspot ── wifi-list
 //
 // The cable steps follow what GET cable says (adb, the phone's state, the "use" job); the
-// others move on events from the page.
+// others move on events from the page. A walk with `flow: 'where'` (start a chat) has its own
+// graph at the end of this file and reuses these steps for adding a device nearby.
 
 export const STAGES = ['how', 'connect', 'pair', 'model', 'mode', 'devices', 'load'];
 const STAGE_OF = {
@@ -77,6 +78,10 @@ export function pairError(message) {
 }
 
 export function back(w) {
+  return w?.flow === 'where' ? whereBack(w) : backOld(w);
+}
+
+function backOld(w) {
   switch (w.step) {
     case 'cable-plug': case 'cable-share': case 'cable-code': case 'wifi-share': return 'how';
     case 'wifi-list': return 'wifi-share';
@@ -94,8 +99,14 @@ export function back(w) {
 }
 
 // One step on: the walk `w` and what happened. Returns a new walk (the old one is not changed).
+// A walk with `flow: 'where'` is the start-a-chat flow of docs/BAGLANTI.md (below); every other
+// walk moves exactly as it always has.
 export function next(w, ev) {
-  const to = (step, more = {}) => ({ ...w, error: null, ...more, step });
+  return w?.flow === 'where' ? nextWhere(w, ev) : nextOld(w, ev);
+}
+
+function nextOld(w, ev) {
+  const to =(step, more = {}) => ({ ...w, error: null, ...more, step });
   switch (ev.type) {
     case 'back': { const b = back(w); return b ? to(b) : w; }
     // one more device (6.11.2026): back to the first question; a phone already used on a cable is skipped
@@ -408,4 +419,182 @@ export function loadPeers(mode, phone, peers = []) {
   const ids = peers.filter((p) => p.reach?.ok && (mode !== 'split' || !p.far)).map((p) => p.id);
   if (phone && !ids.includes(phone.id)) ids.unshift(phone.id);
   return ids;
+}
+
+// ---- start a chat: where first, then with whom, the model last (docs/BAGLANTI.md, A1-A6)
+//
+//   where ─┬─ here ──────────────────────────────────────────► model ── load ── done
+//          └─ net ── range (local | far) ── devices ── model ── plan ── load ── done
+//                                             │                  └─ change ── mode ── pick ── load
+//                                             └─ add ─┬─ how / cable / wi-fi steps (local) ─┐
+//                                                     └─ invite (far) ──────────────────────┴─ devices (the new one ticked)
+//
+// Only a walk with `flow: 'where'` moves this way. Nobody picks a mode: once the model is known,
+// choose() says which devices and which mode, in one sentence, and "change" opens the old mode
+// and devices questions for whoever wants to.
+
+export const WHERE_STAGES = ['where', 'devices', 'model', 'plan', 'load'];
+const WHERE_STAGE_OF = {
+  where: 0,
+  range: 1, devices: 1, invite: 1, how: 1, connected: 1,
+  'cable-plug': 1, 'cable-share': 1, 'cable-code': 1, 'wifi-share': 1, 'wifi-list': 1, 'wifi-code': 1, 'wifi-check': 1, 'wifi-apart': 1, hotspot: 1,
+  model: 2, plan: 3, mode: 3, pick: 3, load: 4, done: 4,
+};
+export const whereStageOf = (step) => WHERE_STAGE_OF[step] ?? 0;
+
+// A new start-a-chat walk (`kind`: chat or code). A load running: its progress.
+export function startWhere({ kind = 'chat', status = null } = {}) {
+  return { ...initial(), flow: 'where', chat: true, kind, step: status?.loading ? 'load' : 'where', where: null, range: null, ticked: [], adding: false, plan: null, changed: false };
+}
+
+// The devices step's rows: every device trusted once (each physical device once), the ones that
+// answer now first (A3).
+export function whereRows(peers = []) {
+  const rank = { ready: 0, busy: 1, unknown: 2, off: 3 };
+  return deviceEntries(Array.isArray(peers) ? peers : []).sort((a, b) => (rank[a.state] ?? 3) - (rank[b.state] ?? 3));
+}
+
+// Which come ticked: every trusted device that answers now (A3). The person may untick any.
+export function whereTicked(rows = []) {
+  return (Array.isArray(rows) ? rows : []).filter((r) => r && !r.local && r.state === 'ready').map((r) => r.id);
+}
+
+// The rows with `ticked` set from the walk's ticked ids (any id of a device ticks it): what choose() reads.
+export function tickRows(rows = [], ticked = []) {
+  const on = new Set(Array.isArray(ticked) ? ticked : []);
+  return (Array.isArray(rows) ? rows : []).map((r) => ({ ...r, ticked: on.has(r.id) || (r.ids ?? []).some((id) => on.has(id)) }));
+}
+
+const SHARE_HERE = 0.7;
+const SHARE_DEVICE = 0.75;
+const names = (list) => (list.length < 2 ? list.join('') : `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`);
+
+// What the system picks once the model is known (A6, decision 10). Pure.
+//   model: { id, name, needMb, catalog }   (needMb in MB; catalog: phones can fetch it)
+//   rows:  device rows (whereRows, then tickRows): { id, name, state, ram (MB free), far, ms, ticked }
+//   here:  { freeMb, llama } for this computer, or null when not known
+// Returns { mode, picked, why }: mode 'here' | 'phone' | 'split' (never 'apart'), or null when
+// nothing can run it; picked: the ids the load sends ('here' for this computer); why: one plain
+// sentence that says which devices, which mode and why.
+export function choose({ model = null, rows = [], here = null } = {}) {
+  if (!model) return { mode: null, picked: [], why: 'Pick a model first.' };
+  const name = model.name ?? model.id ?? 'this model';
+  const need = Number(model.needMb) > 0 ? Number(model.needMb) : null;
+  const hereOk = here?.llama !== false;
+  const hereShare = Number(here?.freeMb) > 0 ? Math.round(Number(here.freeMb) * SHARE_HERE) : 0;
+  const share = (r) => (Number(r.ram) > 0 ? Math.round(Number(r.ram) * SHARE_DEVICE) : 0);
+  const ready = (Array.isArray(rows) ? rows : []).filter((r) => r && !r.local && r.ticked === true && r.state === 'ready');
+  const best = (a, b) => (a.far ? 1 : 0) - (b.far ? 1 : 0) || share(b) - share(a) || (a.ms ?? 1e9) - (b.ms ?? 1e9);
+  const onPhone = (r, lead) => ({ mode: 'phone', picked: [r.id], why: `${lead}, so ${r.name} runs ${name} by itself and this computer only passes the words back and forth.` });
+  const noLlama = 'this computer cannot run models yet (it needs llama.cpp: run kula-node setup)';
+
+  if (need === null) {
+    if (hereOk) return { mode: 'here', picked: ['here'], why: `The size of ${name} is not known, so this computer runs it alone and no other device is used.` };
+    const r = model.catalog ? [...ready].sort(best)[0] : null;
+    if (r) return onPhone(r, `The size of ${name} is not known and ${noLlama}`);
+    return { mode: null, picked: [], why: `${name} cannot run: ${noLlama}, and no ticked device that answers can take it.` };
+  }
+  if (hereOk && need <= hereShare) {
+    return { mode: 'here', picked: ['here'], why: `This computer has about ${gbs(hereShare)} free for a model, enough for ${name} (about ${gbs(need)}), so it runs here alone and no other device is used.` };
+  }
+  const hereWords = !hereOk ? `${noLlama[0].toUpperCase()}${noLlama.slice(1)}`
+    : hereShare ? `This computer has about ${gbs(hereShare)} free for a model, not enough for ${name} (about ${gbs(need)})`
+    : `How much memory this computer has free is not known`;
+  if (model.catalog) {
+    const whole = ready.filter((r) => share(r) >= need).sort(best)[0];
+    if (whole) return onPhone(whole, `${hereWords}; it fits whole on ${whole.name}`);
+  }
+  if (!hereOk) return { mode: null, picked: [], why: `${hereWords}, and no ticked device that answers can hold ${name} (about ${gbs(need)}) whole, so it cannot run: set up this computer, add a device or pick a smaller model.` };
+  // split: this computer plus the fewest devices that cover it, the nearby ones before the far ones
+  const lan = ready.filter((r) => !r.far).sort((a, b) => share(b) - share(a));
+  const far = ready.filter((r) => r.far).sort((a, b) => share(b) - share(a));
+  const used = [];
+  let sum = hereShare;
+  for (const r of [...lan, ...far]) { if (sum >= need) break; used.push(r); sum += share(r); }
+  if (!used.length) return { mode: null, picked: [], why: `${hereWords}, and no ticked device answers right now to share it with, so it cannot run: add a device or pick a smaller model.` };
+  const who = names(['this computer', ...used.map((r) => r.name)]);
+  const farWords = used.some((r) => r.far) ? ` (${names(used.filter((r) => r.far).map((r) => r.name))} through the internet, which is slower)` : '';
+  const why = sum >= need
+    ? `${hereWords}, so it is split between ${who}${farWords}: together they have about ${gbs(sum)} for it.`
+    : `${hereWords}, so it is split between ${who}${farWords}, but together they have only about ${gbs(sum)} for it and it may not load: tick more devices or pick a smaller model.`;
+  return { mode: 'split', picked: ['here', ...used.map((r) => r.id)], why };
+}
+
+const WHERE_KEEP = ['flow', 'chat', 'kind', 'where', 'range', 'ticked', 'adding'];
+const keepWhere = (w) => Object.fromEntries(WHERE_KEEP.map((k) => [k, w[k]]));
+const tickOne = (ticked = [], id) => (id && !ticked.includes(id) ? [...ticked, id] : ticked);
+
+function whereBack(w) {
+  switch (w.step) {
+    case 'where': return null;
+    case 'range': return 'where';
+    case 'devices': return 'range';
+    case 'how': return w.adding ? 'devices' : null;
+    case 'invite': return 'devices';
+    case 'model': return w.where === 'here' ? 'where' : 'devices';
+    case 'plan': return 'model';
+    case 'mode': return 'plan';
+    case 'pick': return 'mode';
+    case 'load':
+      if (w.changed) return w.picked && PICK_MODES.has(w.mode) ? 'pick' : 'mode';
+      return w.where === 'here' ? 'model' : 'plan';
+    default: return backOld(w);
+  }
+}
+
+function nextWhere(w, ev) {
+  const to = (step, more = {}) => ({ ...w, error: null, ...more, step });
+  const ticked = Array.isArray(w.ticked) ? w.ticked : [];
+  switch (ev?.type) {
+    case 'back': {
+      const b = whereBack(w);
+      return b ? to(b, b === 'plan' ? { changed: false, mode: w.plan?.mode ?? null, picked: w.plan?.picked ?? null } : {}) : w;
+    }
+    case 'where':
+      if (w.step !== 'where') return w;
+      if (ev.where === 'here') return to('model', { where: 'here', range: null, mode: 'here', picked: ['here'], plan: null, changed: false });
+      if (ev.where === 'net') return to('range', { where: 'net' });
+      return w;
+    // the ones that answer now come ticked (A3), when the page passes the rows
+    case 'range':
+      if (w.step !== 'range' || (ev.range !== 'local' && ev.range !== 'far')) return w;
+      return to('devices', { range: ev.range, ticked: Array.isArray(ev.rows) ? whereTicked(ev.rows) : ticked });
+    case 'ticked': return w.step === 'devices' && Array.isArray(ev.ids) ? { ...w, ticked: [...ev.ids] } : w;
+    case 'tick': {
+      if (w.step !== 'devices' || !ev.id) return w;
+      const ids = Array.isArray(ev.ids) && ev.ids.length ? ev.ids : [ev.id];
+      const on = ids.some((id) => ticked.includes(id));
+      return { ...w, ticked: on ? ticked.filter((id) => !ids.includes(id)) : [...ticked, ev.id] };
+    }
+    case 'add':
+      if (w.step !== 'devices') return w;
+      if (w.range === 'far') return to('invite', { adding: true });
+      return to('how', { adding: true, way: null, serial: null, found: null, typed: false, peerId: null });
+    case 'joined': case 'paired': case 'reached':
+      if (w.step === 'invite') return ev.peerId ? to('devices', { adding: false, peerId: ev.peerId, ticked: tickOne(ticked, ev.peerId) }) : w;
+      if (ev.type === 'joined') return w;
+      break;
+    case 'continue':
+      if (w.step === 'connected' && w.adding) return to('devices', { adding: false, ticked: tickOne(ticked, w.peerId) });
+      if (w.step === 'devices') return to('model', { plan: null, changed: false });
+      break;
+    case 'model':
+      if (w.step !== 'model' || !ev.id) return w;
+      if (w.where === 'here') return to('load', { model: ev.id, mode: 'here', picked: ['here'], plan: null });
+      return to('plan', { model: ev.id, plan: ev.plan ?? null, mode: ev.plan?.mode ?? null, picked: ev.plan?.picked ?? null, changed: false });
+    case 'planned':
+      return w.step === 'plan' && ev.plan ? { ...w, plan: ev.plan, mode: ev.plan.mode ?? null, picked: ev.plan.picked ?? null } : w;
+    case 'go':
+      if (w.step !== 'plan' || !w.plan?.mode || w.plan.mode === 'apart') return w;
+      return to('load', { mode: w.plan.mode, picked: w.plan.picked ?? null, changed: false });
+    case 'change': return w.step === 'plan' ? to('mode', { changed: true }) : w;
+    case 'mode':
+      if (w.step !== 'mode' || !ev.mode) return w;
+      return PICK_MODES.has(ev.mode) ? to('pick', { mode: ev.mode, picked: null }) : to('load', { mode: ev.mode, picked: null });
+    default: break;
+  }
+  // the cable and wi-fi steps, the devices question and the load move as they always have;
+  // a reset among them (another way, the cable instead) keeps this walk's own fields
+  const r = nextOld(w, ev ?? {});
+  return r !== w && r.flow !== 'where' ? { ...r, ...keepWhere(w) } : r;
 }

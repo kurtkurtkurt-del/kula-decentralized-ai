@@ -230,7 +230,7 @@ export async function startUi(opts: UiOptions): Promise<UiServer> {
         // [] is "this computer alone", never "every paired device"
         // finding D2: the card is hidden by the caller before the load has run; a load that fails
         // shows it again at the next view (only the person's next tap loads, nothing here retries)
-        engine.load({ model: a.model, mode: a.mode, peers: a.devices, ctx: a.ctx, all: true, here: a.here }, () => {})
+        engine.load({ model: a.model, mode: a.mode, peers: a.devices, ctx: a.ctx, all: true, here: a.here }, () => {}, { by: 'card' })
           .catch((e) => {
             log(`brain card ${id}: ${(e as Error)?.message ?? String(e)}`);
             eye?.unhide(id, `the load failed: ${(e as Error)?.message ?? String(e)}`, a);
@@ -671,6 +671,11 @@ export async function startUi(opts: UiOptions): Promise<UiServer> {
       open.delete(res);
       if (!res.writableEnded) sse.end();
       return;
+    }
+    // D1 and D4 before a load (24.11.2026): the same body as load; the checks, the decisions and
+    // which of them still need a yes, for the page's cards. Nothing loads.
+    if (route === 'preflight') {
+      try { return json(res, 200, await engine.preflight(body ?? {})); } catch (e) { return fail(e); }
     }
     if (route === 'unload') { await engine.unload(); return json(res, 200, engine.status()); }
     if (route === 'stop') return json(res, 200, { stopped: engine.stop() });

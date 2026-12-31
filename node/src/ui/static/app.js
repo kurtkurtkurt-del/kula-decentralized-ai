@@ -521,6 +521,16 @@ $('pj-go').addEventListener('click', async () => {
   const btn = $('pj-go');
   btn.disabled = true;
   try {
+    // nobody is there at night to say yes: what a split needs one for is asked now
+    if (body.mode === 'split' && body.peers.length) {
+      $('pj-msg').className = 'msg'; $('pj-msg').textContent = 'checking the devices…';
+      const pf = await postJson('preflight', { model: body.model, mode: 'split', peers: body.peers, ctx: body.ctx, all: true }).catch(() => null);
+      $('pj-msg').textContent = '';
+      if (pf?.ok) {
+        if (pf.unagreed.length && !(await askAgree(pf, { title: `use ${pf.model} tonight?`, yes: 'yes, plan it' }))) { $('pj-msg').textContent = 'not planned.'; return; }
+        body.agreed = pf.decisions.map((d) => d.yes);
+      }
+    }
     const p = await postJson('projects/new', body);
     feed('planner', `night project planned: ${p.title}, ${whenWords(p.start)} until ${whenWords(p.end)}`);
     $('project').close();
@@ -1748,6 +1758,21 @@ async function refreshStatus() {
   renderChatModel();
   if ($('app').classList.contains('brain-open')) renderBrain();
   if ($('connect').open) renderLoadState();
+  void askPending();
+}
+
+// a load that was not the page's own (a brain card, a split that lost a device) needs a yes: asked
+// once, here; a yes loads it, a no changes nothing (status.asks)
+let askedAt = 0;
+async function askPending() {
+  const a = S.status?.asks, pf = a?.view;
+  // an old question (the page was closed, or nobody was there) is not asked any more
+  if (!a || a.at <= askedAt || Date.now() - a.at > 10 * 60000 || isGuest() || document.hidden || loadRun || S.status.loading || !pf?.ok || !pf.unagreed.length || document.querySelector('dialog[open]')) return;
+  askedAt = a.at;
+  if (!(await askAgree(pf))) return;
+  let last = '';
+  const ok = await runLoad({ ...a.req, agreed: pf.decisions.map((d) => d.yes) }, { progress: () => {}, msg: (t, kind = '') => { last = t; if (!kind) toast(t, 4000); } });
+  toast(last, ok ? 2500 : 8000);
 }
 
 // ---------- side panels
@@ -2755,6 +2780,34 @@ function setProgress(frac) {
   $('load-bar').style.width = frac == null ? '' : `${Math.round(frac * 100)}%`;
 }
 
+// What a split needs a yes for (preflight.ts decisions): each thing and what it costs, one yes for
+// all of them. Resolves true on yes; a no, Escape or closing it is a no.
+function askAgree(pf, words = {}) {
+  return new Promise((done) => {
+    const d = el('dialog', 'sheet narrow agree');
+    d.setAttribute('aria-labelledby', 'agree-q');
+    const q = el('h2', '', words.title ?? `load ${pf.model}?`);
+    q.id = 'agree-q';
+    const list = el('ul', 'agree-list');
+    for (const x of pf.decisions.filter((y) => pf.unagreed.includes(y.id))) {
+      const li = el('li');
+      li.append(el('b', '', x.line), el('span', 'hint', x.accept));
+      list.appendChild(li);
+    }
+    let yes = false;
+    const row = el('div', 'agree-row');
+    row.append(btn('not now', 'ghost', () => d.close()), btn(words.yes ?? 'yes, load it', 'primary', () => { yes = true; d.close(); }));
+    const head = el('div', 'sheet-head');
+    head.append(q);
+    const main = el('div', 'sheet-body');
+    main.append(list, row);
+    d.append(head, main);
+    d.addEventListener('close', () => { d.remove(); done(yes); });
+    document.body.appendChild(d);
+    d.showModal();
+  });
+}
+
 // One load through the page's api; `show` draws it (the old block below, or the wizard's
 // load step). Resolves true when the model is ready.
 async function runLoad(body, show) {
@@ -2764,17 +2817,32 @@ async function runLoad(body, show) {
   show.msg('starting…');
   renderLoadState();
   let ok = false;
+  const once = (b) => postSse('load', b, (ev) => {
+    if (ev.error) throw new Error(ev.error);
+    if (ev.done) { ok = true; S.status = ev.status; return; }
+    if (ev.line) {
+      const frac = ev.total ? ev.got / ev.total : null;
+      show.progress(ev.phase === 'running' || ev.phase === 'checking' ? frac : null);
+      const amount = ev.total && ev.phase === 'running' ? ` ${Math.floor((ev.got / ev.total) * 100)}% of ${gb(ev.total)}` : '';
+      show.msg(`${ev.device ? `${ev.device}: ` : ''}${ev.line}${amount}`);
+    }
+  });
   try {
-    await postSse('load', body, (ev) => {
-      if (ev.error) throw new Error(ev.error);
-      if (ev.done) { ok = true; S.status = ev.status; return; }
-      if (ev.line) {
-        const frac = ev.total ? ev.got / ev.total : null;
-        show.progress(ev.phase === 'running' || ev.phase === 'checking' ? frac : null);
-        const amount = ev.total && ev.phase === 'running' ? ` ${Math.floor((ev.got / ev.total) * 100)}% of ${gb(ev.total)}` : '';
-        show.msg(`${ev.device ? `${ev.device}: ` : ''}${ev.line}${amount}`);
+    let agreed = body.agreed ?? [];
+    // a split asks before a download or a slow road (preflight.ts): the load refuses, a model that
+    // is running stays, the page asks and loads again with the yes
+    // the facts can change between two looks (a device came or went): asked again, a few times at most
+    for (let tries = 0; ; tries++) {
+      try { await once({ ...body, agreed }); break; } catch (e) {
+        await refreshStatus().catch(() => {});
+        const pf = S.status?.preflight;
+        if (tries >= 3 || !pf?.ok || !pf.unagreed.length || pf.refused !== e.message) throw e;
+        if (!(await askAgree(pf))) { show.progress(false); show.msg(S.status.loaded ? 'not loaded: the model that was running still is.' : 'not loaded.'); return false; }
+        agreed = pf.decisions.map((d) => d.yes);
+        show.progress(null);
+        show.msg('starting…');
       }
-    });
+    }
     if (!ok) throw new Error('the load ended without an answer');
     show.progress(1);
     show.msg(`${S.status.loaded.model.name} is ready on ${S.status.loaded.devices.map((d) => d.name).join(', ')}.`, 'ok');

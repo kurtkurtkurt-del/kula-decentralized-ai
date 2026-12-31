@@ -42,8 +42,9 @@ export function groupPeers(list: Peer[]): Peer[][] {
   return [...groups.values()];
 }
 
+// by a record's id, or by an id merged into one of its records (peerbook.ts tidyBook)
 export function groupOf(groups: Peer[][], id: string): Peer[] | null {
-  return groups.find((g) => g.some((p) => p.id === id)) ?? null;
+  return groups.find((g) => g.some((p) => p.id === id)) ?? groups.find((g) => g.some((p) => Array.isArray(p.aka) && p.aka.includes(id))) ?? null;
 }
 
 // What is known about one route right now: plugged (cable: adb sees it; null: not asked) and

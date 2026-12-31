@@ -14,6 +14,7 @@ import { ReplayCheck, clockCheck } from './audit/checks.js';
 import { fingerprint, type GateIdentity, type Paired } from './tls.js';
 import { isLoopback, isPrivateAddress, plainIp } from './policy.js';
 import { RpcGuard } from './rpcguard.js';
+import { RpcHashProxy, newRewriteStats, rewriteAllowed, KILL_SWITCH, type RewriteStats } from './rpchash.js';
 import type { AnchorHub, AnchorEvent } from './anchor.js';
 
 export type Channel = 'rpc' | 'api';
@@ -338,6 +339,11 @@ export function apiPeerOf(localPort: number | undefined): string | null {
 // Every api connection the gate pipes, a relayed one too: it came from another device, not from
 // this computer's own engine (security review 2.1: such a request may not replace a file here).
 const gateLegs = new Set<number>();
+// the client certificate's fingerprint behind such a connection (none for a v1 client)
+const apiFps = new Map<number, string>();
+export function apiFpOf(localPort: number | undefined): string | null {
+  return localPort === undefined ? null : apiFps.get(localPort) ?? null;
+}
 export function viaGate(localPort: number | undefined): boolean {
   return localPort !== undefined && gateLegs.has(localPort);
 }
@@ -520,7 +526,7 @@ export async function startGateServer(opts: GateServerOptions): Promise<GateServ
     const leg = target.localPort;
     const kept = channel === 'api' && leg !== undefined && !isLoopback(peer);
     if (kept) apiPeers.set(leg!, plainIp(peer));
-    if (channel === 'api' && leg !== undefined) gateLegs.add(leg);
+    if (channel === 'api' && leg !== undefined) { gateLegs.add(leg); if (fp) apiFps.set(leg, fp); else apiFps.delete(leg); }
     writeLine(socket, okLine);
     const at = Date.now();
     handshakeDone();
@@ -540,7 +546,7 @@ export async function startGateServer(opts: GateServerOptions): Promise<GateServ
     const counts = await pipeBoth(socket, target, rest, Buffer.alloc(0), guard);
     live.delete(socket);
     if (kept && apiPeers.get(leg!) === plainIp(peer)) apiPeers.delete(leg!);
-    if (channel === 'api' && leg !== undefined) gateLegs.delete(leg);
+    if (channel === 'api' && leg !== undefined) { gateLegs.delete(leg); apiFps.delete(leg); }
     letGo();
     emit({ type: 'close', channel, peer, at: Date.now(), ms: Date.now() - at, bytesIn: counts.aToB, bytesOut: counts.bToA, v, fp });
   };
@@ -985,6 +991,10 @@ const waitOnLocal = (s: net.Socket, ms: number): Promise<boolean> => new Promise
   s.resume();
 });
 
+// rewrite: on the rpc channel, ask the worker by hash for the SET_TENSORs of SMALL_MIN..10 MB
+// (rpchash.ts); only for a worker whose /prepare answered small: true
+export interface TunnelOptions { rewrite?: boolean }
+
 export class Tunnel {
   private server: net.Server | null = null;
   private readonly open = new Set<net.Socket>();
@@ -994,6 +1004,14 @@ export class Tunnel {
   // how many times a connection waited for the anchor (too many dials): a speed timed through
   // this tunnel while it waited counts the wait as transfer time (link.ts measureLink)
   waits = 0;
+  // the bytes of the local legs that closed: what they sent in (bytesRead) and got back (bytesWritten)
+  private closedRead = 0;
+  private closedWritten = 0;
+  // rewriting (rpchash.ts): on for an rpc tunnel asked with { rewrite: true } unless
+  // KULA_RPC_REWRITE=0; each open connection's proxy, for the bytes it wrote to the remote side
+  readonly rewrite: boolean;
+  private readonly stats: RewriteStats = newRewriteStats();
+  private readonly proxies = new Map<net.Socket, RpcHashProxy>();
 
   constructor(
     readonly host: string | Dialer,
@@ -1001,11 +1019,38 @@ export class Tunnel {
     readonly secret: string,
     readonly channel: Channel,
     readonly tls: TlsClient | null = null,
-  ) {}
+    opts: TunnelOptions = {},
+  ) {
+    const asked = opts.rewrite === true && channel === 'rpc';
+    this.rewrite = asked && rewriteAllowed();
+    if (!asked) this.stats.off = 'not asked';
+    else if (!this.rewrite) this.stats.off = `${KILL_SWITCH}=0`;
+  }
 
   // a tunnel along a road
-  static over(dial: Dialer, secret: string, channel: Channel, tls: TlsClient | null = null): Tunnel {
-    return new Tunnel(dial, 0, secret, channel, tls);
+  static over(dial: Dialer, secret: string, channel: Channel, tls: TlsClient | null = null, opts: TunnelOptions = {}): Tunnel {
+    return new Tunnel(dial, 0, secret, channel, tls, opts);
+  }
+
+  // Bytes through this tunnel so far, over its open and its closed connections. Without rewriting
+  // they are counted on the local leg (the socket's own counters; no data listener): sent() what
+  // the local program sent toward the gate, received() what reached it back. With rewriting,
+  // sent() is the bytes written to the remote side (the frames a hit dropped are not in it, the
+  // questions are). The tls and handshake bytes are not in them.
+  sent(): number {
+    let n = this.closedRead;
+    for (const s of this.open) n += this.rewrite ? (this.proxies.get(s)?.written ?? 0) : s.bytesRead;
+    return n;
+  }
+
+  // the short way's counts over every connection: questions, hits, misses, and why it is off
+  rewriteStats(): RewriteStats {
+    return { ...this.stats };
+  }
+  received(): number {
+    let n = this.closedWritten;
+    for (const s of this.open) n += s.bytesWritten;
+    return n;
   }
 
   async listen(localPort = 0): Promise<number> {
@@ -1014,7 +1059,13 @@ export class Tunnel {
       // a listener that error would take the process down
       local.on('error', () => {});
       this.open.add(local);
-      local.once('close', () => this.open.delete(local));
+      local.once('close', () => {
+        if (this.open.delete(local)) {
+          this.closedRead += this.rewrite ? (this.proxies.get(local)?.written ?? 0) : local.bytesRead;
+          this.closedWritten += local.bytesWritten;
+        }
+        this.proxies.delete(local);
+      });
       local.setNoDelay(true);
       const dial = typeof this.host === 'function' ? this.host : null;
       const started = Date.now();
@@ -1025,7 +1076,13 @@ export class Tunnel {
           remote = dial ? await dial() : await connectRemote(this.host as string, this.gatePort);
           if (remote instanceof net.Socket) remote.setNoDelay(true);
           const { rest, socket } = await handshake(remote, this.secret, this.channel, HANDSHAKE_MS, undefined, this.tls);
-          await pipeBoth(socket, local, rest);
+          if (this.rewrite && !local.destroyed) {
+            const proxy = new RpcHashProxy(local, socket, { stats: this.stats, log: this.log });
+            this.proxies.set(local, proxy);
+            await proxy.run(rest);
+          } else {
+            await pipeBoth(socket, local, rest);
+          }
           return;
         } catch (e) {
           remote?.destroy();

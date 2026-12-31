@@ -10,9 +10,11 @@ import path from 'node:path';
 import { download, sha256Of } from './download.js';
 import { SHA256_RE, sizeProblem, urlProblem } from './policy.js';
 import { freePort, startChild, type Child } from './children.js';
-import type { LlamaBinaries } from './llama.js';
+import { TAG, type LlamaBinaries } from './llama.js';
+import { fillCache, lookCache, predictWire, sha256Cached, rememberSha256, blockHintProblem, freeBytesOf, cacheRoot, type BlockHint } from './rpccache.js';
 import { blobMb } from './benchcore.js';
 import { apiPeerOf, viaGate } from './gate.js';
+import { readGguf } from './gguf.js';
 import { trustBody, SINCE_RE, type TrustSource } from './trust.js';
 import { CHALLENGE_RE } from './attest.js';
 
@@ -51,9 +53,19 @@ export interface ApiOptions {
   // what this device is, for GET /status (16.11.2026): a computer paired by its typed address
   // was never heard on mdns, so its master learns its memory and graphics card here
   device?: DeviceFacts;
+  // the rpc cache folder POST /prepare fills (rpccache.ts); default <home>/rpc-cache
+  cacheRoot?: string;
+  // May this request put the pieces of the model with this sha256 in the rpc cache? llama.cpp answers
+  // from a piece by a 64-bit hash that can be forged, for every master and every model, so a friend's
+  // device may not choose what goes in. Asked only for what came through the gate; without it: no.
+  mayFill?: (sha256: string, remotePort: number | undefined) => boolean;
+  // the free bytes of a folder's disk, for /prepare (tests hand in a disk); default rpccache freeBytesOf
+  freeBytes?: (dir: string) => number | null;
 }
 
 // the same facts a sharing computer puts in its mdns record and qr
+export const NOT_FILLED = "this model is not in kula's list and this device is not marked as the same person's: its pieces are not kept, they cross the network";
+
 export interface DeviceFacts { kind: 'pc'; name: string; ram: number; bw: number; gpu: string | null; vram: number | null }
 
 export interface ApiServer {
@@ -246,6 +258,106 @@ export async function startApiServer(opts: ApiOptions): Promise<ApiServer> {
     }
   }
 
+  // POST /prepare {name, sha256, size, url, fetch?, blocks?} (docs/BAGLANTI.md D2, W1): gets this
+  // worker's rpc cache ready for a split before the master loads, from the gguf this computer has
+  // (or, with fetch, downloads now through the same download and url policy as /load). It never
+  // starts or stops the backend. Events, one per `data:` line:
+  //   {state:'checking', got, total}   the file's sha256 (remembered by size and mtime, so once)
+  //   {state:'running', got, total}    the download (fetch only)
+  //   {state:'filling', got, total}    the cache pieces being written (bytes)
+  // and one of these last:
+  //   {state:'ready', pieces, bytes, tensors, written, kept, unsized, ms, note, small: true, wire}  the
+  //      file is the one asked for; pieces of tensors (at least 64 KB, in blocks ±1) are in the cache;
+  //      note says why not all; wire: the bytes predicted to cross for the hinted part
+  //   {state:'missing', free}          the file is not here and fetch was not asked; free disk bytes (null: unknown)
+  //   {state:'different', why}         a different file of that name is here; it is not replaced
+  //   {error}                          a download or check failed, or 'stopped'
+  // With look: true (a master asking before the person said yes) nothing is fetched and no piece is
+  // written: ready then carries look: true, what is there now, toWrite and the wire as it would be
+  // after a fill; the load asks again without it.
+  async function handlePrepare(body: any, res: http.ServerResponse, masterIp: string | null, mayFill: (sha256: string) => boolean) {
+    if (state.busy) return json(res, 409, { error: 'busy' });
+    const { url, sha256, size, name } = body ?? {};
+    if (typeof url !== 'string' || typeof sha256 !== 'string' || typeof name !== 'string') return json(res, 400, { error: 'need url, sha256, size, name' });
+    const want = sha256.toLowerCase();
+    if (!SHA256_RE.test(want)) return json(res, 400, { error: 'sha256 must be 64 hex characters' });
+    const sizeWhy = sizeProblem(size);
+    if (sizeWhy) return json(res, 400, { error: sizeWhy });
+    const blocksWhy = blockHintProblem(body.blocks);
+    if (blocksWhy) return json(res, 400, { error: blocksWhy });
+    const blocks = (body.blocks ?? null) as BlockHint | null;
+    const look = body.look === true;
+    const fetchToo = body.fetch === true && !look;
+    let file: string;
+    try { file = path.join(opts.models, safeName(name)); } catch (e) { return json(res, 400, { error: (e as Error).message }); }
+    if (fetchToo && !fs.existsSync(file)) {
+      const urlWhy = urlProblem(url, opts.allowPrivateUrls, masterIp);
+      if (urlWhy) return json(res, 400, { error: urlWhy });
+    }
+    state.busy = true;
+    const sse = new Sse(res);
+    const ac = new AbortController();
+    current = ac;
+    res.on('close', () => { if (!res.writableFinished) ac.abort(); });
+    let root: string | undefined;
+    try { root = opts.cacheRoot ?? cacheRoot(); } catch {}
+    try {
+      if (fs.existsSync(file)) {
+        sse.send({ state: 'checking', got: 0, total: Number(size) || 0 });
+        const sum = await sha256Cached(file, { root, signal: ac.signal, onProgress: (got, total) => sse.send({ state: 'checking', got, total }) });
+        if (ac.signal.aborted) throw new Error('stopped');
+        // the same words as /load from another device: a file that differs is never replaced here
+        if (sum !== want) return sse.end({ state: 'different', why: `a different ${name} is already on this computer; it is not replaced (remove it there first)` });
+      } else if (!fetchToo) {
+        return sse.end({ state: 'missing', free: (opts.freeBytes ?? freeBytesOf)(opts.models) });
+      } else {
+        cleanStaleParts(opts.models);
+        log(`downloading ${name} from ${url} (prepare)`);
+        sse.send({ state: 'running', got: 0, total: Number(size) || 0 });
+        try {
+          await download(url, file, (got, total) => sse.send({ state: 'running', got, total: total || size || 0 }), ac.signal, { size: Number(size), allowPrivate: opts.allowPrivateUrls, masterIp });
+        } catch (e) {
+          if (!ac.signal.aborted) fs.rmSync(`${file}.part`, { force: true });
+          throw e;
+        }
+        sse.send({ state: 'checking', got: 0, total: Number(size) || 0 });
+        const sum = await sha256Of(file, (got, total) => sse.send({ state: 'checking', got, total }), ac.signal);
+        if (sum !== want) { fs.rmSync(file); throw new Error('checksum mismatch; file deleted, prepare again'); }
+        if (root) await rememberSha256(file, sum, root).catch(() => {});
+      }
+      if (ac.signal.aborted) throw new Error('stopped');
+      if (!mayFill(want)) {
+        // the file is here and is the one asked for; its tensors cross the network as before
+        let wire = 0;
+        try { wire = predictWire(readGguf(file).tensors, blocks, new Set()); } catch {}
+        log(`${name}: rpc cache not filled: not a model kula lists, and not asked by a device of yours`);
+        return sse.end({ state: 'ready', pieces: 0, bytes: 0, tensors: 0, written: 0, kept: 0, unsized: 0, ms: 0, note: NOT_FILLED, small: false, wire });
+      }
+      if (look) {
+        const l = lookCache(file, want, blocks, { root, freeBytes: opts.freeBytes });
+        return sse.end({ state: 'ready', look: true, pieces: l.pieces, tensors: l.tensors, unsized: l.unsized, toWrite: l.toWrite, note: l.message, small: true, wire: l.wire });
+      }
+      sse.send({ state: 'filling', got: 0, total: 0 });
+      let last = 0;
+      const r = await fillCache(file, want, blocks, {
+        root, signal: ac.signal, log, freeBytes: opts.freeBytes,
+        onProgress: (got, total) => { const now = Date.now(); if (now - last > 200 || got === total) { last = now; sse.send({ state: 'filling', got, total }); } },
+      });
+      if (ac.signal.aborted) throw new Error('stopped');
+      log(`${name}: rpc cache ${r.pieces} of ${r.tensors} pieces (${r.written} written) in ${r.ms} ms${r.message ? ': ' + r.message : ''}`);
+      // small: this worker's cache holds the pieces of SMALL_MIN..10 MB too, so the master's tunnel
+      // may ask for them by hash (rpchash.ts); wire: the bytes predicted to cross (predictWire)
+      sse.end({ state: 'ready', pieces: r.pieces, bytes: r.bytes, tensors: r.tensors, written: r.written, kept: r.kept, unsized: r.unsized, ms: r.ms, note: r.message, small: true, wire: r.wire });
+    } catch (e) {
+      const why = ac.signal.aborted ? 'stopped' : (e as Error).message;
+      log(`prepare failed: ${why}`);
+      sse.end({ error: why });
+    } finally {
+      state.busy = false;
+      current = null;
+    }
+  }
+
   async function handleChat(body: any, res: http.ServerResponse) {
     // 409 like ApiServer.kt (the phone's worker), not 400
     if (!state.loaded || !backend) return json(res, 409, { error: 'no model loaded' });
@@ -278,6 +390,8 @@ export async function startApiServer(opts: ApiOptions): Promise<ApiServer> {
           min_p: 0.05,
           repeat_penalty: 1.1,
           cache_prompt: !body.reset,
+          // a thinking model answers at once (the test question after a load); others ignore it
+          ...(body.think === false ? { chat_template_kwargs: { enable_thinking: false } } : {}),
         }),
       });
       if (!upstream.ok || !upstream.body) throw new Error(`llama-server: ${upstream.status} ${await upstream.text().catch(() => '')}`);
@@ -348,7 +462,8 @@ export async function startApiServer(opts: ApiOptions): Promise<ApiServer> {
     // process) is served (security review 2.6/1.4)
     if (!isFromGate(req.socket.remotePort) && !keyOk(req.headers.authorization, key)) return json(res, 401, { error: 'not through the gate' });
     try {
-      if (req.method === 'GET' && url === '/status') return json(res, 200, opts.device ? { ...state, device: opts.device } : state);
+      // llama: the llama.cpp tag this worker runs (only when it has llama.cpp): a split needs one tag on every device
+      if (req.method === 'GET' && url === '/status') return json(res, 200, { ...state, ...(opts.llama ? { llama: TAG } : {}), ...(opts.device ? { device: opts.device } : {}) });
       if (req.method === 'GET' && url === '/trust' && opts.trust) {
         const q = new URLSearchParams((req.url ?? '').split('?')[1] ?? '');
         const since = q.get('since');
@@ -358,6 +473,11 @@ export async function startApiServer(opts: ApiOptions): Promise<ApiServer> {
         return json(res, 200, trustBody(opts.trust, since, challenge));
       }
       if (req.method === 'GET' && url === '/blob') return blob(new URLSearchParams((req.url ?? '').split('?')[1] ?? '').get('mb'), res);
+      if (req.method === 'POST' && url === '/prepare') {
+        const port = req.socket.remotePort;
+        const gated = isFromGate(port);
+        return handlePrepare(await readJson(req), res, masterOf(port), (sha) => !gated || opts.mayFill?.(sha, port) === true);
+      }
       if (req.method === 'POST' && url === '/load') return handleLoad(await readJson(req), res, masterOf(req.socket.remotePort), isFromGate(req.socket.remotePort));
       // a chat may carry up to three shrunk photos (ui/vision.ts) for this computer's own llama-server
       if (req.method === 'POST' && url === '/chat') return handleChat(await readJson(req, 4 << 20), res);

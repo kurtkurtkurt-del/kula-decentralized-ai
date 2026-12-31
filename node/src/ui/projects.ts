@@ -31,6 +31,7 @@ export interface Project {
   mode: ProjectMode;
   peers: string[];
   ctx: number;
+  agreed?: string[];        // the decisions the person said yes to while planning (preflight.ts ids)
   state: ProjectState;
   created: number;
   startedAt?: number;
@@ -43,9 +44,10 @@ export interface Project {
 
 // what the runner needs from the engine (the real one, or a fake in the tests)
 export interface ProjectEngine {
-  load(req: { model?: unknown; mode?: unknown; peers?: unknown; ctx?: unknown; all?: unknown }, emit: (e: unknown) => void): Promise<unknown>;
+  load(req: { model?: unknown; mode?: unknown; peers?: unknown; ctx?: unknown; all?: unknown; agreed?: unknown }, emit: (e: unknown) => void): Promise<unknown>;
   chat(messages: { role: 'system' | 'user' | 'assistant'; content: string }[], onToken: (t: string) => void, o?: { maxTokens?: number; temperature?: number; signal?: AbortSignal; use?: 'project' }): Promise<{ text: string; device: string; tokens: number; tps: number; ms: number; firstMs: number }>;
   unload(quiet?: boolean): Promise<void>;
+  stop?(): unknown;   // ends a load that runs
   peers(): { id: string; name: string; cable: { serial: string } | null }[];
   useCable?(serial: unknown): unknown;
   cableSettled?(serial: string): Promise<{ step: string; error: string | null } | null>;
@@ -135,13 +137,18 @@ export class ProjectRunner {
     if ((mode === 'phone' || mode === 'split') && !peers.length) throw new Error('pick the devices it runs on');
     const title = (String(body?.title ?? '').trim() || request.split(/\s+/).slice(0, 8).join(' ')).slice(0, 80);
     const ctx = Math.max(1024, Math.min(32768, Number(body?.ctx) || 4096));
+    // a split asks before a download or a slow road; nobody is there at night, so the page asks now
+    // and the yes goes with the project. No list at all: the devices could not be looked at now
+    const looked = Array.isArray(body?.agreed);
+    const agreed: string[] = looked ? body.agreed.slice(0, 32).map((x: unknown) => String(x).slice(0, 200)) : [];
     const chatId = newId();
     const intro: ChatMessage[] = [{ role: 'user', content: request }];
     this.chats.put(chatId, { messages: intro, model });
     this.chats.rename(chatId, title);
-    const p: Project = { id: randomBytes(6).toString('hex'), chatId, title, request, start, end, model, mode, peers, ctx, state: 'waiting', created: this.now() };
+    const p: Project = { id: randomBytes(6).toString('hex'), chatId, title, request, start, end, model, mode, peers, ctx, ...(agreed.length ? { agreed } : {}), state: 'waiting', created: this.now() };
     this.store.write([...this.store.read(), p]);
     this.note(p, `planned: ${hhmm(start)}–${hhmm(end)}. until then this chat only waits; the report comes here.`);
+    if (mode === 'split' && !looked) this.note(p, 'the devices could not be checked while planning. if one of them has to download the model or is on a slow road at the start, that needs your yes and the project stops there.');
     this.awake();
     return p;
   }
@@ -226,7 +233,11 @@ export class ProjectRunner {
       }
       if (ac.signal.aborted) throw new Error('cancelled');
       this.update(id, { line: 'loading the model' });
-      await this.engine.load({ model: p.model, mode: p.mode, peers: p.peers, ctx: p.ctx, all: p.mode === 'split' }, () => {});
+      // the end time and a cancel end a load too, not only the parts after it
+      const halt = () => { this.engine.stop?.(); };
+      ac.signal.addEventListener('abort', halt, { once: true });
+      const over = setTimeout(halt, Math.min(Math.max(0, p.end - this.now()), 2 ** 31 - 1));
+      try { await this.engine.load({ model: p.model, mode: p.mode, peers: p.peers, ctx: p.ctx, all: p.mode === 'split', ...(p.agreed?.length ? { agreed: p.agreed } : {}) }, () => {}); } finally { clearTimeout(over); ac.signal.removeEventListener('abort', halt); }
       this.say(p, `started at ${hhmm(this.now())}: the model is loaded (${p.mode}${p.peers.length ? `, ${p.peers.length} device${p.peers.length === 1 ? '' : 's'}` : ''}). first a plan, then the parts, then the report.`);
 
       this.update(id, { line: 'making a plan' });
@@ -255,7 +266,8 @@ export class ProjectRunner {
       this.update(id, { state: 'done', endedAt: this.now(), line: 'done' });
       this.log(`project ${p.title}: done`);
     } catch (e) {
-      const why = (e as Error).message;
+      const late = (e as Error).message === 'stopped' && !ac.signal.aborted && this.now() >= p.end;
+      const why = late ? 'the time was up while the model was still loading' : (e as Error).message;
       const cancelled = ac.signal.aborted || why === 'cancelled';
       this.update(id, { state: cancelled ? 'cancelled' : 'failed', endedAt: this.now(), line: cancelled ? 'cancelled' : 'stopped', error: cancelled ? undefined : why });
       this.note(p, cancelled ? 'cancelled while it ran: what is above stays.' : `the night project stopped: ${why}`, !cancelled);

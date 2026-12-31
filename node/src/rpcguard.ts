@@ -15,12 +15,19 @@
 //   rpc_tensor is packed, 296 bytes, its op a u32 at byte 52 (checked by compiling the struct
 //   against ggml.h: GGML_OP_MAP_CUSTOM1..3 = 92..94, GGML_OP_CUSTOM = 95, GGML_OP_COUNT = 101).
 // The HELLO caps are zeroed: a transport upgrade (RDMA) would carry later bytes past the gate.
+// The cache_flag of every SET_TENSOR (6) is zeroed (24.11.2026, docs/BAGLANTI.md W1): its payload
+// is | rpc_tensor (296) | cache_flag (1 byte) | offset (u64) | data |, and a set flag makes the
+// server save the data as a cache file named by its FNV-1a 64 and later hand that file, unchecked,
+// to whoever asks for the hash (ggml-rpc.cpp:1462-1470,1476-1494): an open disk fill, and since
+// FNV is not cryptographic a way for one master to poison another's tensors. The worker fills its
+// cache itself from the gguf it checked (rpccache.ts), so the wire never writes it.
 // When llama.cpp's tag changes, these numbers are checked again (test/rpcguard.test.ts).
 import { Transform, type TransformCallback } from 'node:stream';
 
-export const RPC_CMD = { GRAPH_COMPUTE: 10, HELLO: 14, LAST: 17 } as const; // LAST: MEMSET_TENSOR
+export const RPC_CMD = { SET_TENSOR: 6, GRAPH_COMPUTE: 10, HELLO: 14, LAST: 17 } as const; // LAST: MEMSET_TENSOR
 export const RPC_TENSOR_BYTES = 296;
 export const RPC_TENSOR_OP_AT = 52;
+export const RPC_CACHE_FLAG_AT = RPC_TENSOR_BYTES; // in a SET_TENSOR payload
 export const RPC_CAPS_BYTES = 24;
 export const GGML_OP_COUNT = 101;
 export const GGML_CUSTOM_OPS = [92, 93, 94, 95];
@@ -47,8 +54,9 @@ export function graphProblem(p: Buffer): string | null {
 }
 
 // The client-to-server half of an rpc connection. Passes everything through unchanged except
-// the HELLO caps (zeroed); a graph with a code op, an unknown command, or a first message
-// that is not HELLO ends the stream with RpcRefused (the gate then closes both sides).
+// the HELLO caps and SET_TENSOR's cache_flag (both zeroed); a graph with a code op, an unknown
+// command, or a first message that is not HELLO ends the stream with RpcRefused (the gate then
+// closes both sides).
 export class RpcGuard extends Transform {
   private stage: 'cmd' | 'size' | 'body' = 'cmd';
   private cmd = -1;
@@ -56,6 +64,7 @@ export class RpcGuard extends Transform {
   private head = Buffer.alloc(9); // cmd + size, kept while a buffered body comes in
   private headLen = 0;
   private left = 0;              // body bytes still to come
+  private bodyAt = 0;            // body bytes already passed
   private hold: Buffer[] | null = null; // the body of HELLO or GRAPH_COMPUTE, checked when whole
   private holdLen = 0;
 
@@ -100,6 +109,7 @@ export class RpcGuard extends Transform {
           this.push(Buffer.from(this.head));
         }
         this.stage = 'body';
+        this.bodyAt = 0;
         if (this.left === 0) {
           const bad = this.finishBody();
           if (bad) return this.refuse(bad, cb);
@@ -108,9 +118,16 @@ export class RpcGuard extends Transform {
       }
       // body
       const n = Math.min(this.left, chunk.length - i);
-      const part = chunk.subarray(i, i + n);
+      let part = chunk.subarray(i, i + n);
+      // the cache_flag byte of a SET_TENSOR, wherever the chunks cut it: a copy with it zeroed
+      // (the caller's buffer is not written to)
+      if (this.cmd === RPC_CMD.SET_TENSOR && this.bodyAt <= RPC_CACHE_FLAG_AT && RPC_CACHE_FLAG_AT < this.bodyAt + n && part[RPC_CACHE_FLAG_AT - this.bodyAt] !== 0) {
+        part = Buffer.from(part);
+        part[RPC_CACHE_FLAG_AT - this.bodyAt] = 0;
+      }
       i += n;
       this.left -= n;
+      this.bodyAt += n;
       if (this.hold) { this.hold.push(Buffer.from(part)); this.holdLen += n; } else this.push(part);
       if (this.left === 0) {
         const bad = this.finishBody();

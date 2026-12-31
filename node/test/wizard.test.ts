@@ -422,6 +422,296 @@ test('devices: plain words before the load when a ticked device does not fit or 
   assert.equal(wiz.pickGo('phone', []), 'pick one');
 });
 
+// ---------- the old walk, step for step (recorded before the start-a-chat flow was added)
+
+test('old flow: without flow "where" every event moves the walk exactly as before, the new events included', () => {
+  const v = (j: unknown) => ({ adb: true, help: null, error: null, devices: [{ serial: 'S1', name: 'n', state: 'device', installed: true, job: j }] });
+  const evs = [
+    { type: 'where', where: 'net' }, { type: 'range', range: 'local' }, { type: 'add' }, { type: 'tick', id: 'p' }, { type: 'go' }, { type: 'change' }, { type: 'joined', peerId: 'x' },
+    { type: 'way', way: 'cable' }, { type: 'cable', view: v(null) }, { type: 'used', serial: 'S1' }, { type: 'cable', view: v({ step: 'code' }) }, { type: 'cable', view: v({ step: 'paired', peerId: 'cable:S1' }) },
+    { type: 'back' }, { type: 'way', way: 'wifi' }, { type: 'pick', found: FOUND }, { type: 'share-on' }, { type: 'pick', found: FOUND }, { type: 'pair-failed', error: 'connect timeout' }, { type: 'back' }, { type: 'pair-failed', error: 'ETIMEDOUT' }, { type: 'hotspot' }, { type: 'back' }, { type: 'hotspot' }, { type: 'on-hotspot' }, { type: 'type-address' }, { type: 'paired', peerId: 'w1' },
+    { type: 'continue' }, { type: 'model', id: 'm1' }, { type: 'mode', mode: 'split' }, { type: 'picked', ids: ['here', 'w1'] }, { type: 'back' }, { type: 'back' }, { type: 'mode', mode: 'here' }, { type: 'back' }, { type: 'mode', mode: 'phone' }, { type: 'picked', ids: ['w1'] }, { type: 'load-failed', error: 'x' }, { type: 'loaded' }, { type: 'another' }, { type: 'use-cable' }, { type: 'back' },
+  ];
+  let w: any = wiz.initial('cable');
+  const out: unknown[] = [];
+  for (const e of evs) { w = wiz.next(w, e); out.push([w.step, wiz.back(w), w.mode ?? null, w.picked ?? null, w.error ?? null]); }
+  assert.deepEqual(out, [['how', null, null, null, null], ['how', null, null, null, null], ['how', null, null, null, null], ['how', null, null, null, null], ['how', null, null, null, null], ['how', null, null, null, null], ['how', null, null, null, null], ['cable-plug', 'how', null, null, null], ['cable-share', 'how', null, null, null], ['cable-share', 'how', null, null, null], ['cable-code', 'how', null, null, null], ['connected', 'how', null, null, null], ['how', null, null, null, null], ['wifi-share', 'how', null, null, null], ['wifi-share', 'how', null, null, null], ['wifi-list', 'wifi-share', null, null, null], ['wifi-code', 'wifi-list', null, null, null], ['wifi-apart', 'wifi-code', null, null, 'connect timeout'], ['wifi-code', 'wifi-list', null, null, null], ['wifi-apart', 'wifi-code', null, null, 'ETIMEDOUT'], ['hotspot', 'wifi-apart', null, null, null], ['wifi-apart', 'wifi-code', null, null, null], ['hotspot', 'wifi-apart', null, null, null], ['wifi-list', 'wifi-share', null, null, null], ['wifi-code', 'wifi-list', null, null, null], ['connected', 'wifi-list', null, null, null], ['model', 'connected', null, null, null], ['mode', 'model', null, null, null], ['pick', 'mode', 'split', null, null], ['load', 'pick', 'split', ['here', 'w1'], null], ['pick', 'mode', 'split', ['here', 'w1'], null], ['mode', 'model', 'split', ['here', 'w1'], null], ['load', 'mode', 'here', null, null], ['mode', 'model', 'here', null, null], ['pick', 'mode', 'phone', null, null], ['load', 'pick', 'phone', ['w1'], null], ['load', 'pick', 'phone', ['w1'], 'x'], ['done', null, 'phone', ['w1'], null], ['how', null, null, null, null], ['cable-plug', 'how', null, null, null], ['how', null, null, null, null]]);
+  assert.ok(!('flow' in w));
+  // the mode-first chat walk too
+  let m: any = { ...wiz.initial(), chat: true, modeFirst: true, step: 'mode' };
+  const o2: unknown[] = [];
+  for (const e of [{ type: 'mode', mode: 'split' }, { type: 'model', id: 'm' }, { type: 'back' }, { type: 'back' }, { type: 'mode', mode: 'here' }, { type: 'model', id: 'm' }, { type: 'back' }]) { m = wiz.next(m, e); o2.push([m.step, wiz.back(m), m.mode ?? null, m.model ?? null]); }
+  assert.deepEqual(o2, [['model', 'mode', 'split', null], ['pick', 'model', 'split', 'm'], ['model', 'mode', 'split', 'm'], ['mode', null, 'split', 'm'], ['model', 'mode', 'here', null], ['load', 'model', 'here', 'm'], ['model', 'mode', 'here', 'm']]);
+});
+
+// ---------- start a chat: where, with whom, the model last (flow "where")
+
+const HERE_BIG = { freeMb: 8000, llama: true };    // 5.6 GB for a model
+const HERE_SMALL = { freeMb: 1000, llama: true };  // 0.7 GB for a model
+const row = (id: string, ram: number | null, o: Record<string, unknown> = {}) => ({ id, ids: [id], name: id, local: false, state: 'ready', ram, far: false, ms: 20, ticked: true, ...o });
+const M = (needMb: number | null, catalog = true) => ({ id: `m${needMb ?? 'x'}`, name: `Model ${needMb ?? 'x'}`, needMb, catalog });
+
+test('where: this device goes straight to the model, then the load on this computer', () => {
+  let w: any = wiz.startWhere({ kind: 'chat' });
+  assert.equal(w.flow, 'where');
+  assert.equal(w.step, 'where');
+  assert.equal(wiz.back(w), null);
+  assert.equal(wiz.startWhere({ status: { loading: { model: 'x' } } }).step, 'load');
+  w = wiz.next(w, { type: 'where', where: 'here' });
+  assert.equal(w.step, 'model');
+  assert.equal(wiz.back(w), 'where');
+  assert.equal(wiz.next(w, { type: 'back' }).step, 'where');
+  w = wiz.next(w, { type: 'model', id: 'qwen3-0.6b' });
+  assert.equal(w.step, 'load');
+  assert.equal(w.mode, 'here');
+  assert.deepEqual(w.picked, ['here']);
+  assert.deepEqual(wiz.pickBody(w.mode, w.picked), { peers: [] });
+  assert.equal(wiz.back(w), 'model');
+  w = wiz.next(w, { type: 'loaded' });
+  assert.equal(w.step, 'done');
+  assert.equal(w.flow, 'where');
+  for (const [step, stage] of [['where', 0], ['devices', 1], ['invite', 1], ['cable-code', 1], ['model', 2], ['plan', 3], ['pick', 3], ['load', 4]] as const) assert.equal(wiz.whereStageOf(step), stage, step);
+  assert.equal(wiz.STAGES.length, 7);
+});
+
+test('where: a network → local → the devices (trusted ones that answer come ticked) → the model → the plan → the load', () => {
+  let w: any = wiz.next(wiz.startWhere(), { type: 'where', where: 'net' });
+  assert.equal(w.step, 'range');
+  assert.equal(wiz.back(w), 'where');
+  assert.equal(wiz.next(w, { type: 'range', range: 'moon' }).step, 'range');
+  const rows = wiz.whereRows(ALL);
+  assert.deepEqual(rows.map((r: any) => r.state), ['ready', 'ready', 'ready', 'ready', 'busy', 'unknown']);
+  w = wiz.next(w, { type: 'range', range: 'local', rows });
+  assert.equal(w.step, 'devices');
+  assert.equal(w.range, 'local');
+  assert.equal(wiz.back(w), 'range');
+  assert.deepEqual([...w.ticked].sort(), ['f1', 'o1', 'p1', 't-cable']);     // A3: ready ones ticked, not the busy or unchecked
+  // the person unticks the far phone; a tick by any id of the tablet unticks the whole tablet
+  w = wiz.next(w, { type: 'tick', id: 'f1' });
+  w = wiz.next(w, { type: 'tick', id: 't-cable', ids: ['t-cable', 't-wifi'] });
+  assert.deepEqual([...w.ticked].sort(), ['o1', 'p1']);
+  w = wiz.next(w, { type: 'tick', id: 't-cable', ids: ['t-cable', 't-wifi'] });
+  assert.deepEqual([...w.ticked].sort(), ['o1', 'p1', 't-cable']);
+  w = wiz.next(w, { type: 'continue' });
+  assert.equal(w.step, 'model');
+  assert.equal(wiz.back(w), 'devices');
+  // the system picks: B (2.6 GB) is too big for this computer's 0.7 GB, fits whole on the tablet
+  const plan = wiz.choose({ model: MODELS[1], rows: wiz.tickRows(rows, w.ticked), here: HERE_SMALL });
+  assert.equal(plan.mode, 'phone');
+  assert.deepEqual(plan.picked, ['t-cable']);
+  w = wiz.next(w, { type: 'model', id: 'b', plan });
+  assert.equal(w.step, 'plan');
+  assert.equal(w.mode, 'phone');
+  assert.equal(wiz.back(w), 'model');
+  w = wiz.next(w, { type: 'go' });
+  assert.equal(w.step, 'load');
+  assert.deepEqual(w.picked, ['t-cable']);
+  assert.deepEqual(wiz.pickBody(w.mode, w.picked), { peers: ['t-cable'], all: true });
+  assert.equal(wiz.back(w), 'plan');
+  assert.equal(wiz.next(w, { type: 'load-failed', error: 'no' }).error, 'no');
+  w = wiz.next(w, { type: 'loaded' });
+  assert.equal(w.step, 'done');
+  // a plan given after the model (the page works it out a moment later)
+  let p: any = wiz.next({ ...w, step: 'model' }, { type: 'model', id: 'b' });
+  assert.equal(p.plan, null);
+  assert.equal(wiz.next(p, { type: 'go' }).step, 'plan');                    // nothing to go on yet
+  p = wiz.next(p, { type: 'planned', plan: { mode: 'split', picked: ['here', 'p1'], why: 'x' } });
+  assert.equal(wiz.next(p, { type: 'go' }).mode, 'split');
+  assert.equal(wiz.next({ ...p, plan: { mode: 'apart', picked: ['p1'], why: 'x' } }, { type: 'go' }).step, 'plan');
+});
+
+test('where: a network → far away → the devices → the model → the plan; a model given off the model step does nothing', () => {
+  let w: any = wiz.next(wiz.next(wiz.startWhere({ kind: 'code' }), { type: 'where', where: 'net' }), { type: 'range', range: 'far', rows: wiz.whereRows([P.far, P.tabW]) });
+  assert.equal(w.step, 'devices');
+  assert.equal(w.kind, 'code');
+  assert.deepEqual(w.ticked, ['f1']);
+  assert.equal(wiz.next(w, { type: 'model', id: 'b' }).step, 'devices');
+  w = wiz.next(w, { type: 'continue' });
+  w = wiz.next(w, { type: 'model', id: 'd', plan: wiz.choose({ model: MODELS[3], rows: wiz.tickRows(wiz.whereRows([P.far, P.tabW]), w.ticked), here: HERE_BIG }) });
+  assert.equal(w.step, 'plan');
+  assert.equal(w.mode, 'split');
+  assert.deepEqual(w.picked, ['here', 'f1']);
+  assert.match(w.plan.why, /through the internet/);
+  assert.equal(wiz.next(w, { type: 'go' }).step, 'load');
+});
+
+test('where: add near → the cable or wi-fi steps → back to the devices with the new one ticked', () => {
+  const at: any = wiz.next(wiz.next(wiz.startWhere(), { type: 'where', where: 'net' }), { type: 'range', range: 'local', rows: wiz.whereRows([P.pixel]) });
+  assert.deepEqual(at.ticked, ['p1']);
+  let w: any = wiz.next(at, { type: 'add' });
+  assert.equal(w.step, 'how');
+  assert.equal(w.adding, true);
+  assert.equal(wiz.back(w), 'devices');
+  // the cable
+  const v = (j: unknown) => view([dev({ job: j })]);
+  let c: any = wiz.next(w, { type: 'way', way: 'cable' });
+  assert.equal(c.step, 'cable-plug');
+  assert.equal(c.flow, 'where');
+  assert.equal(c.adding, true);
+  assert.deepEqual(c.ticked, ['p1']);
+  assert.equal(wiz.back(c), 'how');
+  c = wiz.next(c, { type: 'cable', view: v(null) });
+  c = wiz.next(c, { type: 'cable', view: v(job('code')) });
+  c = wiz.next(c, { type: 'cable', view: v(job('paired', { peerId: `cable:${SERIAL}` })) });
+  assert.equal(c.step, 'connected');
+  c = wiz.next(c, { type: 'continue' });
+  assert.equal(c.step, 'devices');
+  assert.equal(c.adding, false);
+  assert.deepEqual(c.ticked, ['p1', `cable:${SERIAL}`]);
+  // the wi-fi
+  let f: any = wiz.next(w, { type: 'way', way: 'wifi' });
+  f = wiz.next(f, { type: 'share-on' });
+  f = wiz.next(f, { type: 'pick', found: FOUND });
+  assert.equal(f.step, 'wifi-code');
+  f = wiz.next(f, { type: 'paired', peerId: '192.168.1.33:50551' });
+  assert.equal(f.step, 'connected');
+  assert.equal(wiz.back(f), 'wifi-list');
+  f = wiz.next(f, { type: 'continue' });
+  assert.equal(f.step, 'devices');
+  assert.deepEqual(f.ticked, ['p1', '192.168.1.33:50551']);
+  // the wi-fi apart → use the cable keeps the walk's own fields
+  const u: any = wiz.next({ ...f, step: 'wifi-apart', adding: true }, { type: 'use-cable' });
+  assert.equal(u.step, 'cable-plug');
+  assert.equal(u.flow, 'where');
+  assert.equal(u.adding, true);
+  // already ticked: not twice
+  assert.deepEqual(wiz.next({ ...c, step: 'connected', adding: true, peerId: 'p1', ticked: ['p1'] }, { type: 'continue' }).ticked, ['p1']);
+});
+
+test('where: add far → invite → back to the devices with the new one ticked', () => {
+  const at: any = wiz.next(wiz.next(wiz.startWhere(), { type: 'where', where: 'net' }), { type: 'range', range: 'far', rows: wiz.whereRows([P.far]) });
+  let w: any = wiz.next(at, { type: 'add' });
+  assert.equal(w.step, 'invite');
+  assert.equal(wiz.back(w), 'devices');
+  assert.equal(wiz.next(w, { type: 'joined' }).step, 'invite');            // no id: nothing to tick yet
+  w = wiz.next(w, { type: 'joined', peerId: 'anchor-friend' });
+  assert.equal(w.step, 'devices');
+  assert.equal(w.adding, false);
+  assert.deepEqual(w.ticked, ['f1', 'anchor-friend']);
+  // a pairing that lands while on the invite step does the same
+  assert.deepEqual(wiz.next({ ...at, step: 'invite', adding: true }, { type: 'paired', peerId: 'x' }).ticked, ['f1', 'x']);
+  // "joined" off the invite step does nothing
+  assert.equal(wiz.next(at, { type: 'joined', peerId: 'y' }), at);
+});
+
+test('where: plan → change → the old mode question → pick → load; back walks it the other way', () => {
+  const plan = { mode: 'phone', picked: ['p1'], why: 'x' };
+  let w: any = { ...wiz.startWhere(), where: 'net', range: 'local', ticked: ['p1'], step: 'model' };
+  w = wiz.next(w, { type: 'model', id: 'b', plan });
+  w = wiz.next(w, { type: 'change' });
+  assert.equal(w.step, 'mode');
+  assert.equal(w.changed, true);
+  assert.equal(wiz.back(w), 'plan');
+  // back to the plan puts the plan's own mode back
+  const b: any = wiz.next({ ...w, mode: 'split' }, { type: 'back' });
+  assert.equal(b.step, 'plan');
+  assert.equal(b.changed, false);
+  assert.equal(b.mode, 'phone');
+  w = wiz.next(w, { type: 'mode', mode: 'split' });
+  assert.equal(w.step, 'pick');
+  assert.equal(wiz.back(w), 'mode');
+  w = wiz.next(w, { type: 'picked', ids: ['here', 'p1', 'o1'] });
+  assert.equal(w.step, 'load');
+  assert.deepEqual(w.picked, ['here', 'p1', 'o1']);
+  assert.equal(wiz.back(w), 'pick');
+  const h: any = wiz.next({ ...w, step: 'mode' }, { type: 'mode', mode: 'here' });
+  assert.equal(h.step, 'load');
+  assert.equal(wiz.back(h), 'mode');
+  assert.equal(wiz.next({ ...w, step: 'devices' }, { type: 'change' }).step, 'devices');
+});
+
+test('choose: fits here now → this computer alone', () => {
+  const c = wiz.choose({ model: M(2000), rows: [row('p', 9000)], here: HERE_BIG });
+  assert.deepEqual([c.mode, c.picked], ['here', ['here']]);
+  assert.match(c.why, /^This computer has about 5\.5 GB free for a model, enough for Model 2000 \(about 2\.0 GB\), so it runs here alone/);
+});
+
+test('choose: not here, whole on one ticked device that answers and a catalog model → that phone, the best one, near before far', () => {
+  const rows = [row('pixel', 3000), row('tab', 6000), row('big-off', 20000, { state: 'off' }), row('big-unticked', 20000, { ticked: false }), row('far', 9000, { far: true })];
+  const c = wiz.choose({ model: M(2000), rows, here: HERE_SMALL });
+  assert.deepEqual([c.mode, c.picked], ['phone', ['tab']]);
+  assert.match(c.why, /not enough for Model 2000.*fits whole on tab, so tab runs Model 2000 by itself/);
+  // only the far one can hold it whole: the far one
+  assert.deepEqual(wiz.choose({ model: M(5000), rows, here: HERE_SMALL }).picked, ['far']);
+  // a file only on this computer never goes to a phone: split instead
+  const s = wiz.choose({ model: M(2000, false), rows, here: HERE_SMALL });
+  assert.equal(s.mode, 'split');
+  assert.deepEqual(s.picked, ['here', 'tab']);
+  // this computer's own row in the rows is not a device
+  assert.equal(wiz.choose({ model: M(2000), rows: [{ ...row('here', 99999), local: true }], here: HERE_SMALL }).mode, null);
+});
+
+test('choose: split over this computer and the fewest ticked devices that cover it, near before far', () => {
+  const rows = [row('a', 3000), row('b', 6000), row('c', 2000), row('f', 20000, { far: true })];
+  // 9 GB: here 2.8 + b 4.5 + a 2.25 = 9.55 GB, c and the far one left out
+  const c = wiz.choose({ model: M(9000, false), rows, here: { freeMb: 4000, llama: true } });
+  assert.equal(c.mode, 'split');
+  assert.deepEqual(c.picked, ['here', 'b', 'a']);
+  assert.match(c.why, /split between this computer, b and a: together they have about 9\.3 GB for it\.$/);
+  // the near ones are not enough: the far one joins last, and the sentence says so
+  // (a catalog model of 12 GB would fit whole on the far one: a phone; a file only here cannot)
+  assert.deepEqual(wiz.choose({ model: M(12000), rows, here: { freeMb: 4000, llama: true } }).picked, ['f']);
+  const f = wiz.choose({ model: M(12000, false), rows, here: { freeMb: 4000, llama: true } });
+  assert.deepEqual(f.picked, ['here', 'b', 'a', 'c', 'f']);
+  assert.match(f.why, /\(f through the internet, which is slower\)/);
+  // not enough together: every ticked one, and it says it may not load
+  const s = wiz.choose({ model: M(90000), rows, here: { freeMb: 4000, llama: true } });
+  assert.equal(s.mode, 'split');
+  assert.equal(s.picked.length, 5);
+  assert.match(s.why, /may not load: tick more devices or pick a smaller model/);
+});
+
+test('choose: never apart, whatever it is given', () => {
+  const pool = [row('a', 3000), row('b', 6000, { far: true }), row('c', null), row('d', 1000, { state: 'busy' }), row('e', 12000, { ticked: false })];
+  for (const need of [null, 0, 500, 2000, 5000, 9000, 50000]) for (const catalog of [true, false]) for (const here of [null, HERE_SMALL, HERE_BIG, { freeMb: 4000, llama: false }]) for (let n = 0; n <= pool.length; n++) {
+    const c = wiz.choose({ model: M(need, catalog), rows: pool.slice(0, n), here });
+    assert.notEqual(c.mode, 'apart');
+    assert.ok([null, 'here', 'phone', 'split'].includes(c.mode), String(c.mode));
+    assert.equal(typeof c.why, 'string');
+    assert.ok(c.why.length > 10 && !/undefined|NaN|null/.test(c.why), c.why);
+    assert.ok(Array.isArray(c.picked));
+  }
+});
+
+test('null paths: no peers, peers that do not answer, a model with no size, this computer unknown: nothing throws', () => {
+  // no peers at all
+  assert.deepEqual(wiz.whereRows([]), []);
+  assert.deepEqual(wiz.whereRows(null), []);
+  assert.deepEqual(wiz.whereTicked(null), []);
+  assert.deepEqual(wiz.tickRows(null, null), []);
+  let w: any = wiz.next(wiz.next(wiz.startWhere(), { type: 'where', where: 'net' }), { type: 'range', range: 'local', rows: wiz.whereRows([]) });
+  assert.deepEqual(w.ticked, []);
+  assert.deepEqual(wiz.next(wiz.next(wiz.startWhere(), { type: 'where', where: 'net' }), { type: 'range', range: 'local' }).ticked, []);
+  assert.equal(wiz.next(w, { type: 'continue' }).step, 'model');
+  const none = wiz.choose({ model: M(9000), rows: [], here: HERE_SMALL });
+  assert.equal(none.mode, null);
+  assert.match(none.why, /no ticked device answers right now/);
+  // peers that do not answer: listed, none ticked, none used
+  const quiet = wiz.whereRows([P.tabW, P.busy, P.never]);
+  assert.equal(quiet.length, 3);
+  assert.deepEqual(wiz.whereTicked(quiet), []);
+  assert.equal(wiz.choose({ model: M(9000), rows: wiz.tickRows(quiet, quiet.map((r: any) => r.id)), here: HERE_SMALL }).mode, null);
+  // a model with no size: this computer, or a phone when this computer cannot run models
+  assert.equal(wiz.choose({ model: M(null), rows: [], here: null }).mode, 'here');
+  assert.match(wiz.choose({ model: { id: 'x' }, rows: [], here: HERE_SMALL }).why, /size of x is not known/);
+  assert.deepEqual(wiz.choose({ model: M(null), rows: [row('p', 3000)], here: { freeMb: 8000, llama: false } }).picked, ['p']);
+  assert.equal(wiz.choose({ model: M(null, false), rows: [row('p', 3000)], here: { freeMb: 8000, llama: false } }).mode, null);
+  // this computer unknown: a phone if one holds it whole, else a split with what the devices have
+  assert.equal(wiz.choose({ model: M(2000), rows: [row('p', 6000)], here: null }).mode, 'phone');
+  const u = wiz.choose({ model: M(2000, false), rows: [row('p', 6000)], here: undefined });
+  assert.equal(u.mode, 'split');
+  assert.match(u.why, /^How much memory this computer has free is not known/);
+  // llama.cpp missing: never here or split
+  assert.equal(wiz.choose({ model: M(2000, false), rows: [row('p', 6000)], here: { freeMb: 8000, llama: false } }).mode, null);
+  // nothing at all
+  assert.deepEqual(wiz.choose(), { mode: null, picked: [], why: 'Pick a model first.' });
+  assert.equal(wiz.choose({ model: M(2000), rows: null as any, here: null }).mode, null);
+  // odd events do not throw and do not move the walk
+  const s: any = wiz.startWhere();
+  for (const e of [{ type: 'where' }, { type: 'tick' }, { type: 'ticked' }, { type: 'add' }, { type: 'go' }, { type: 'planned' }, { type: 'mode' }, { type: 'nope' }]) assert.equal(wiz.next(s, e).step, 'where', e.type);
+  assert.equal(wiz.next(s, undefined as any).step, 'where');
+});
+
 // ---------- GET discover
 
 test('discover: kula devices on this network from a (fake) mdns browser: name, host, port, kind, the peer it already is; no secret', async () => {

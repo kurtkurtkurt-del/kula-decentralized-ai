@@ -86,3 +86,40 @@ test('it says what is missing', () => {
   assert.throws(() => r.create({ request: 'x', start: now + H, end: now + 20 * H, model: 'm' }), /at most 14 hours/);
   assert.throws(() => r.create({ request: 'x', start: now + H, end: now + 2 * H, model: 'm', mode: 'split' }), /pick the devices/);
 });
+
+test('a split project carries the yes given while planning into its load; without a look it says so in the chat', async () => {
+  const dir = tmp();
+  let now = Date.UTC(2026, 11, 31, 20, 0);
+  const chats = new ChatStore(path.join(dir, 'chats'));
+  const eng = fakeEngine();
+  const r = new ProjectRunner(eng, chats, new ProjectStore(path.join(dir, 'projects.json')), { now: () => now, awake: false });
+  const base = { request: 'x', model: 'm', mode: 'split', peers: ['a'] };
+  const said = r.create({ ...base, start: now + H, end: now + 2 * H, agreed: ['download:a'] });
+  const none = r.create({ ...base, start: now + 3 * H, end: now + 4 * H, agreed: [] });
+  const blind = r.create({ ...base, start: now + 5 * H, end: now + 6 * H });
+  const note = (id: string) => chats.get(id)!.messages.some((m) => /could not be checked while planning/.test(m.content));
+  assert.deepEqual([said, none, blind].map((p) => note(p.chatId)), [false, false, true]);
+  now += H + 1000;
+  await r.tick();
+  assert.deepEqual((eng.loaded[0] as any).agreed, ['download:a']);
+  now += 2 * H;
+  await r.tick();
+  assert.equal('agreed' in (eng.loaded[1] as any), false);
+});
+
+test('the end time ends a load that is still running, and the chat says why', async () => {
+  const dir = tmp();
+  const chats = new ChatStore(path.join(dir, 'chats'));
+  const eng = fakeEngine();
+  let halt: ((e: Error) => void) | null = null;
+  eng.load = () => new Promise((_, no) => { halt = no; });
+  eng.stop = () => halt?.(new Error('stopped'));
+  let now = Date.UTC(2026, 11, 31, 20, 0);
+  const r = new ProjectRunner(eng, chats, new ProjectStore(path.join(dir, 'projects.json')), { now: () => now, awake: false });
+  const p = r.create({ request: 'x', model: 'm', mode: 'here', start: now + H, end: now + 2 * H });
+  now += 2 * H - 50;
+  setTimeout(() => { now += 50; }, 30);
+  await r.tick();
+  assert.equal(r.get(p.id)!.state, 'failed');
+  assert.match(r.get(p.id)!.error!, /time was up while the model was still loading/);
+});

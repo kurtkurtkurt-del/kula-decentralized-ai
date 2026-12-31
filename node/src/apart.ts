@@ -85,12 +85,12 @@ export async function apiLoad(apiPort: number, model: ModelRef, onProgress?: (st
   if (!last.done) throw new Error('load ended without done');
 }
 
-export function apiChat(dev: Device, messages: WireMessage[], onToken: (t: string) => void, opts: { maxTokens: number; temperature: number; reset?: boolean }): Promise<Reply> & { stop: () => void } {
+export function apiChat(dev: Device, messages: WireMessage[], onToken: (t: string) => void, opts: { maxTokens: number; temperature: number; reset?: boolean; think?: boolean }): Promise<Reply> & { stop: () => void } {
   const ac = new AbortController();
   const p = (async (): Promise<Reply> => {
     const res = await fetch(`http://127.0.0.1:${dev.apiPort}/chat`, {
       method: 'POST', headers: { 'content-type': 'application/json', ...apiAuth(dev.apiPort) }, signal: ac.signal,
-      body: JSON.stringify({ messages, maxTokens: opts.maxTokens, temperature: opts.temperature, reset: !!opts.reset }),
+      body: JSON.stringify({ messages, maxTokens: opts.maxTokens, temperature: opts.temperature, reset: !!opts.reset, ...(opts.think === false ? { think: false } : {}) }),
     });
     let text = '';
     let last: any = null;
@@ -192,7 +192,7 @@ export interface Cluster {
   stamped: Peer[];
   // `signal`: aborting it asks the device to stop (POST /stop) and keeps what came so far;
   // a device that does not end its stream within a few seconds is cut off
-  chat(messages: WireMessage[], onToken: (t: string) => void, opts?: { maxTokens?: number; temperature?: number; reset?: boolean; device?: string; signal?: AbortSignal }): Promise<Reply & { stopped?: boolean }>;
+  chat(messages: WireMessage[], onToken: (t: string) => void, opts?: { maxTokens?: number; temperature?: number; reset?: boolean; think?: boolean; device?: string; signal?: AbortSignal }): Promise<Reply & { stopped?: boolean }>;
   batch(prompts: string[], opts?: { maxTokens?: number; temperature?: number; onReply?: (i: number, r: Reply) => void }): Promise<Reply[]>;
   close(): Promise<void>;
 }
@@ -274,7 +274,7 @@ export async function openApart(opts: ApartOptions): Promise<Cluster> {
     let cut: NodeJS.Timeout | null = null;
     try {
       if (o.signal?.aborted) return { text: '', tokens: 0, ms: 0, firstMs: 0, tps: 0, device: dev.name, stopped: true };
-      const p = apiChat(dev, messages, (t) => { if (!firstMs) firstMs = Date.now() - t0; n++; text += t; onToken(t); }, { maxTokens: o.maxTokens ?? 256, temperature: o.temperature ?? 0.7, reset: o.reset });
+      const p = apiChat(dev, messages, (t) => { if (!firstMs) firstMs = Date.now() - t0; n++; text += t; onToken(t); }, { maxTokens: o.maxTokens ?? 256, temperature: o.temperature ?? 0.7, reset: o.reset, think: o.think });
       const onAbort = () => {
         fetch(`http://127.0.0.1:${dev.apiPort}/stop`, { method: 'POST', headers: apiAuth(dev.apiPort) }).catch(() => {});
         cut = setTimeout(() => p.stop(), 4000);
