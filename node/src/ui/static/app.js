@@ -1277,12 +1277,49 @@ function whereText() {
   box.append('no model yet · ', el('b', '', 'start a chat'));
 }
 
+// ---------- get this computer ready (31.12.2026): llama.cpp fetched and checked here, from a button
+// (ui/ready.ts), never a terminal. The cards on the page are filled in place from status, so a
+// redraw never takes the button away under a finger.
+let readyPoll = null;
+function readyCard() {
+  const c = el('span', 'ready');
+  fillReady(c);
+  return c;
+}
+function fillReady(c) {
+  const r = S.status?.ready ?? {};
+  const mb = (n) => `${Math.max(0, n / 1e6).toFixed(0)} MB`;
+  const sig = JSON.stringify([r.running, r.line, r.running ? Math.floor((r.got ?? 0) / 1e6) : 0, r.ask, r.error]);
+  if (c.dataset.sig === sig) return;
+  c.dataset.sig = sig;
+  const say = (text, cls = '') => el('span', `ready-line ${cls}`, text);
+  const go = (word, yes) => btn(word, 'primary', () => startReady(yes));
+  if (r.running) {
+    const far = r.line === 'downloading' && r.total ? ` · ${mb(r.got)} of ${mb(r.total)}` : '';
+    const s = say(`${r.line ?? 'starting'}${far}`);
+    s.setAttribute('role', 'status');
+    c.replaceChildren(s);
+  } else if (r.ask) c.replaceChildren(say(r.ask > 0 ? `it is a download of ${mb(r.ask)}, once.` : 'it is a download of unknown size, once.'), go('download it', true));
+  else if (r.error) c.replaceChildren(say(`that did not work: ${r.error}`, 'bad'), go('try again', false));
+  else c.replaceChildren(say('this computer needs one small part before it can run models. kula fetches it once and checks it.'), go('get this computer ready', false));
+}
+async function startReady(yes) {
+  try { S.status = { ...S.status, ready: await postJson('ready', { yes }) }; } catch (e) { toast(e.message); return; }
+  drawReady();
+}
+function drawReady() {
+  for (const c of document.querySelectorAll('.ready')) fillReady(c);
+  if (S.status?.ready?.running && !readyPoll) readyPoll = setTimeout(() => { readyPoll = null; void refreshStatus(); }, 700);
+  // it just became ready: the open step is drawn again with this computer in it
+  if (S.status?.llama && document.querySelector('#wiz-step .ready') && $('connect').open) renderWiz(true);
+}
+
 let emptySig = null;
 function updateEmpty() {
   const sub = $('empty-sub');
   const l = S.status?.loaded;
   // drawn only when it says something else: a redraw between press and release lost the click on its link
-  const sig = JSON.stringify([l && [l.model.name, l.mode, ranOn(l), l.devices.map((d) => d.local)], isGuest()]);
+  const sig = JSON.stringify([l && [l.model.name, l.mode, ranOn(l), l.devices.map((d) => d.local)], isGuest(), S.status?.llama]);
   if (sig === emptySig && sub.childNodes.length) return;
   emptySig = sig;
   sub.replaceChildren();
@@ -1293,6 +1330,8 @@ function updateEmpty() {
       : `${l.model.name} runs on ${names}.`;
   } else if (isGuest()) {
     sub.textContent = 'nothing is loaded yet: whoever runs kula on that computer picks a model.';
+  } else if (S.status && !S.status.llama) {
+    sub.append(readyCard());
   } else {
     sub.append('nothing is loaded yet. ');
     const b = el('button', 'link', 'start a chat');
@@ -1788,6 +1827,7 @@ async function refreshStatus() {
   if (!isGuest() && ($('app').classList.contains('brain-open') || Date.now() - brainAt > 15000)) await refreshBrain();
   whereText();
   updateEmpty();
+  drawReady();
   renderThink();
   renderChatModel();
   if ($('app').classList.contains('brain-open')) renderBrain();
@@ -2745,7 +2785,7 @@ function renderModes() {
     split: 'the model sits on this computer and its layers are spread over the chosen phones and computers, the strongest taking the most (lan only).',
     here: 'llama-server on this computer; no phone needed.',
   };
-  $('mode-note').textContent = notes[settings.mode] + (!llama ? ' split and here need llama.cpp on this computer: kula-node setup.' : '');
+  $('mode-note').textContent = notes[settings.mode] + (!llama ? ' this computer is not ready to run models yet: press “start a chat” to get it ready.' : '');
 }
 for (const b of document.querySelectorAll('.mode')) b.addEventListener('click', () => {
   settings.mode = b.dataset.mode;
@@ -2771,7 +2811,8 @@ function renderModels() {
   $('model-for').textContent = mode === 'phone' && peers[0] ? `for ${peers[0].name}` : mode === 'here' ? 'for this computer' : '';
   if (!S.models.length) { box.appendChild(el('p', 'none', 'loading the list…')); return; }
   const forPhones = mode === 'phone' || mode === 'apart';
-  if (!settings.model || !S.models.some((m) => m.id === settings.model)) settings.model = S.models[0].id;
+  // the first of the list stands in until the person loads one: it is never called "last used"
+  if (!settings.model || !S.models.some((m) => m.id === settings.model)) settings.model = settings.standIn = S.models[0].id;
   for (const m of S.models) {
     const b = el('button', 'model');
     b.type = 'button';
@@ -2845,6 +2886,7 @@ function askAgree(pf, words = {}) {
 // One load through the page's api; `show` draws it (the old block below, or the wizard's
 // load step). Resolves true when the model is ready.
 async function runLoad(body, show) {
+  if (settings.standIn) { settings.standIn = null; saveSettings(); }
   if (loadRun) return false;
   loadRun = true;
   show.progress(null);
@@ -3301,7 +3343,7 @@ function visionModelsView(phone, loadedNote) {
   if (note) out.push(note);
   const close = (text) => btn(text, 'ghost', () => $('connect').close());
   if (!S.status?.llama) {
-    out.push(errLine('no model can see photos here yet: it would run on this computer, and this computer has no llama.cpp. run kula-node setup, then try again.'), para('the photo stays in the message box.', 'hint'), row(close('close')));
+    out.push(readyCard(), para('the photo stays in the message box.', 'hint'), row(close('close')));
     return out;
   }
   const gbs = (mb) => (mb / 1024).toFixed(1);
@@ -3521,7 +3563,7 @@ const VIEWS = {
     const maker = tree.find((k) => k.id === pickAt.maker) ?? null;
     const series = maker?.series.find((x) => x.id === pickAt.series) ?? null;
     const count = (list) => { const n = list.length, k = list.filter((m) => !m.off).length; return `${n} model${n === 1 ? '' : 's'} · ${k ? `${k} can run` : 'none can run yet'}`; };
-    const mark = (list) => (list.some((m) => m.id === l?.model?.id) ? 'loaded' : list.some((m) => m.id === settings.model) ? 'last used' : null);
+    const mark = (list) => (list.some((m) => m.id === l?.model?.id) ? 'loaded' : list.some((m) => m.id === settings.model && m.id !== settings.standIn) ? 'last used' : null);
     const card = (title, sub, onClick, tag, off) => { const c = choice(title, sub, onClick, tag); if (off) c.classList.add('off'); return c; };
 
     if (!maker) {
@@ -3614,7 +3656,15 @@ const VIEWS = {
         const all = k.series.flatMap((x) => x.models);
         box.appendChild(card(k.name, `${k.by} · ${count(all)}`, () => goTo(k.id, k.series.length === 1 ? k.series[0].id : null), mark(all), all.every((m) => m.off)));
       }
-      out.push(para('pick a maker, then a series, then the model.', 'hint'), box);
+      // one tap for someone who does not know the names (31.12.2026): the highest score that fits
+      // what is free now, on the same measure as the list
+      const good = tree.flatMap((k) => k.series.flatMap((x) => x.models)).filter((m) => m.catalog && !m.off && !m.tight && m.score != null)
+        .sort((a, b) => b.score - a.score)[0];
+      if (good && !held) {
+        box.prepend(card(good.name, `${good.here ? 'already on this computer' : `${gb(good.size)} to download, once`} · the most capable one that fits what is free now`, () => { settings.model = good.id; saveSettings(); pickModel(good.id); }, 'a good start'));
+        out.push(box);
+        box.children[0].after(para('or pick a maker, then a series, then the model:', 'hint'));
+      } else out.push(para('pick a maker, then a series, then the model.', 'hint'), box);
       return out;
     }
     const back = (text, onClick) => btn(text, 'link pick-back', onClick);
@@ -3698,11 +3748,14 @@ const VIEWS = {
     const n = wiz.whereTicked(wiz.whereRows(S.peers)).length;
     const l = S.status?.loaded;
     const box = el('div', 'choices');
+    const ready = !S.status || S.status.llama;
+    const here = choice('this computer', ready ? 'the model runs here alone' : 'the model runs here alone; first get this computer ready, above', () => go({ type: 'where', where: 'here' }));
+    here.disabled = !ready;
     box.append(
-      choice('this computer', 'the model runs here alone', () => go({ type: 'where', where: 'here' })),
+      here,
       choice('a network', n ? `together with your devices: ${n} answer${n === 1 ? 's' : ''} now` : 'together with your other devices, for models too big for this computer', () => go({ type: 'where', where: 'net' })),
     );
-    return [q('where should it run?'), ...(l ? [para(`${l.model.name} is loaded on ${ranOn(l)}. it closes when a new one loads.`, 'hint')] : []), box];
+    return [q('where should it run?'), ...(S.status && !S.status.llama ? [readyCard()] : []), ...(l ? [para(`${l.model.name} is loaded on ${ranOn(l)}. it closes when a new one loads.`, 'hint')] : []), box];
   },
 
   range: () => {
@@ -4167,7 +4220,7 @@ function renderAbout() {
   dl.replaceChildren();
   const add = (list, k, v) => { list.append(el('dt', '', k), el('dd', '', v)); };
   add(dl, 'kula-node', i?.version ? `version ${i.version}` : 'kula-node');
-  add(dl, 'llama.cpp', `${i?.llamaTag ?? 'b11157'}${i ? (i.llama ? ', set up on this computer' : ', not set up here yet: kula-node setup (split and here need it)') : ''}`);
+  add(dl, 'llama.cpp', `${i?.llamaTag ?? 'b11157'}${i ? (i.llama ? ', set up on this computer' : ', not here yet: “start a chat” gets it') : ''}`);
   if (i?.node) add(dl, 'node', i.node);
   if (i?.host) add(dl, 'this computer', i.host);
   add(dl, 'privacy', 'saved chats, notes and counts stay on the computer that runs kula (a guest\'s chats too, sent to it over the wi-fi); what is typed goes to the devices that run the model; the page loads nothing from the internet.');
@@ -4305,7 +4358,7 @@ function renderSetModel() {
   segSet('set-mode', settings.mode);
   const llama = !!S.status?.llama;
   for (const b of document.querySelectorAll('#set-mode button')) b.disabled = (b.dataset.v === 'split' || b.dataset.v === 'here') && !llama;
-  $('set-mode-note').textContent = (MODE_NOTE[settings.mode] ?? '') + (llama ? '' : ' split and here need llama.cpp on this computer: kula-node setup.');
+  $('set-mode-note').textContent = (MODE_NOTE[settings.mode] ?? '') + (llama ? '' : ' this computer is not ready to run models yet: press “start a chat” to get it ready.');
   const l = S.status?.loaded;
   $('set-loaded').textContent = l ? `loaded now: ${l.model.name} (${MODE_WORD[l.mode] ?? l.mode}, ${l.ctx} tokens of context). a change here is used at the next load.` : 'nothing is loaded now. these are what the next load starts with.';
   $('set-temp').value = String(settings.temperature);
@@ -4343,7 +4396,7 @@ function renderVision() {
   fetch.hidden = !want || want.here;
   if (want && !want.here) fetch.textContent = `fetch ${want.name} (${gb(want.size)})`;
   $('set-vision-note').textContent = !v.llama
-    ? 'reading photos needs llama.cpp on this computer: kula-node setup.'
+    ? 'this computer is not ready to run models yet: press “start a chat” to get it ready.'
     : chosen
       ? `${chosen.name} reads photos${want && !want.here ? ' until the one picked is fetched' : ''}. a model that sees photos itself, loaded here, gets them straight.`
       : 'no model on this computer sees photos yet: pick one and fetch it, or load one from the model list ("sees photos").';

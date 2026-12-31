@@ -93,7 +93,7 @@ speak the same RPC protocol):
 
 | platform | what happens |
 |---|---|
-| macOS | builds from the source tarball with cmake (`brew install cmake ninja`); the tarball's sha256 is checked first; a few minutes |
+| macOS | downloads the release's own `macos-arm64` / `macos-x64` build (11 MB; its sha256 is pinned in `src/llama.ts`), unpacks it and starts it once, because macOS checks a new program the first time (up to a minute). Older than macOS 13.3: builds from the pinned source with cmake (`brew install cmake ninja`), a few minutes |
 | Linux | downloads the `ubuntu-x64` / `ubuntu-arm64` release archive; with an NVIDIA gpu (`nvidia-smi` answers) the `ubuntu-cuda-12.8` build plus its `cudart` archive |
 | Windows | downloads the `win-cpu-x64` / `win-cpu-arm64` zip (needs `tar`, present since Windows 10); with an NVIDIA gpu the `win-cuda-12.4` zip plus its `cudart` zip |
 

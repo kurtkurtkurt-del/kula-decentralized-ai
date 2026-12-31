@@ -432,6 +432,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .wiz-dots li.now { width: 22px; border-radius: 4px; background: var(--accent); }
 .wiz-step { display: flex; flex-direction: column; gap: 12px; padding: 4px 0 8px; }
 .block .wiz-q, .wiz-q { font-family: var(--serif); font-weight: 400; font-size: clamp(22px, 3.2vw, 27px); line-height: 1.25; letter-spacing: -0.01em; margin: 0; outline: none; text-transform: none; color: var(--words); }
+.ready { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+#wiz-step .ready { align-items: flex-start; }
+.ready-line.bad { color: var(--bad); }
 .wiz-p { margin: 0; color: var(--mute); }
 .wiz-p .link { font-size: inherit; padding: 0; }
 .wiz-name { margin: 0; font-weight: 550; }

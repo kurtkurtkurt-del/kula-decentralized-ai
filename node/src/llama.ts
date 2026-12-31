@@ -7,7 +7,8 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { home, repoRoots, packageRoot } from './paths.js';
-import { download } from './download.js';
+import { download, type Progress } from './download.js';
+import { childEnv } from './children.js';
 import { pickAsset, buildInstructions as instructionsFor, parseSidecar, digestSha256, type Asset } from './assets.js';
 import { progressBar, mb } from './progress.js';
 
@@ -16,6 +17,18 @@ export const SOURCE_URL = `https://github.com/ggml-org/llama.cpp/archive/refs/ta
 export const SOURCE_SHA256 = 'a3e6b30fd4dc2c65b560427a9f733f419fd48193c0e0fdc6b21e3464709f1c8c';
 // github sends the source tarball chunked, without a length; this is its size
 export const SOURCE_SIZE = 37563218;
+// The release's own mac builds (11 MB, metal and the rpc server inside), pinned like the source: a
+// person who opens kula on a mac needs no compiler, no homebrew and no ten minutes (31.12.2026).
+// Built for macOS 13.3 (darwin 22.4); an older mac still builds from the source.
+export const MAC_BUILDS: Record<string, { name: string; size: number; sha256: string }> = {
+  arm64: { name: `llama-${TAG}-bin-macos-arm64.tar.gz`, size: 11190878, sha256: '6e163730d794dbe9694ae251244b9a60f8a149228c7ad62fe4bf58dce6f0275b' },
+  x64: { name: `llama-${TAG}-bin-macos-x64.tar.gz`, size: 11238921, sha256: 'fd73fd7049fcae87c0d474ac1a8ee1ab4ea2dd69f2b0f46543e2246b9b0f1f37' },
+};
+const MAC_BUILD_DARWIN = [22, 4];
+export function macBuildRuns(release: string): boolean {
+  const [major, minor] = release.split('.').map((n) => Number(n) || 0);
+  return major > MAC_BUILD_DARWIN[0] || (major === MAC_BUILD_DARWIN[0] && minor >= MAC_BUILD_DARWIN[1]);
+}
 const RELEASE_API = `https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/${TAG}`;
 
 export interface LlamaBinaries {
@@ -150,8 +163,14 @@ export function candidates(): string[] {
   return list;
 }
 
+// In a folder whose programs have not been started here yet (a mac's first start takes up to a
+// minute, and a moved folder is looked over again): not ready until setup takes the mark away.
+const UNPROVEN = '.not-started-yet';
+const unproven = (dir: string): boolean => fs.existsSync(path.join(dir, UNPROVEN));
+
 export function findLlama(): LlamaBinaries | null {
   for (const dir of candidates()) {
+    if (unproven(dir)) continue;
     const found = binariesUnder(dir, 2);
     if (found) return found;
   }
@@ -211,8 +230,17 @@ export interface SetupPlan {
 }
 
 // What setup would do on this machine, without doing it.
-export async function planSetup(platform: string = process.platform, arch: string = os.arch()): Promise<SetupPlan> {
+export async function planSetup(platform: string = process.platform, arch: string = os.arch(), release: string = os.release()): Promise<SetupPlan> {
   const dir = cacheDir();
+  const macBuild = platform === 'darwin' && macBuildRuns(release) ? MAC_BUILDS[arch] : undefined;
+  if (macBuild) {
+    return {
+      tag: TAG, platform, arch, action: 'download', dest: path.join(dir, 'bin'),
+      downloads: [{ ...macBuild, url: `https://github.com/ggml-org/llama.cpp/releases/download/${TAG}/${macBuild.name}`, sidecar: null, cached: false, why: `ready-made for this mac (${arch})` }],
+      totalBytes: macBuild.size,
+      notes: [`unpacked into ${path.join(dir, 'bin')}, then started once: macOS checks new programs the first time, up to a minute`],
+    };
+  }
   if (platform === 'darwin') {
     const tarball = path.join(dir, `${TAG}.tar.gz`);
     const cached = fs.existsSync(tarball) && (await sha256File(tarball)) === SOURCE_SHA256;
@@ -261,13 +289,26 @@ export function describePlan(p: SetupPlan): string[] {
   return lines;
 }
 
+const QUIET_MS = 60_000;
+
 // Fetches one planned file into dir and checks it; returns the local path.
-async function fetchChecked(d: PlannedDownload, dir: string, log: Log): Promise<string> {
+async function fetchChecked(d: PlannedDownload, dir: string, log: Log, onProgress?: Progress): Promise<string> {
   const file = path.join(dir, d.name);
   if (!d.cached || !fs.existsSync(file)) {
     log(`downloading ${d.name}`);
     const bar = progressBar(d.name.length > 28 ? `${d.name.slice(0, 25)}...` : d.name, d.size ?? 0);
-    try { await download(d.url, file, bar.update); } finally { bar.done(); }
+    // a connection that went quiet (wi-fi gone, the lid closed) ends here instead of never; the part
+    // that came stays and the next try goes on from it
+    const quiet = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
+    const alive = () => { clearTimeout(timer); timer = setTimeout(() => quiet.abort(), QUIET_MS); };
+    alive();
+    try {
+      await download(d.url, file, (got, total) => { alive(); bar.update(got, total); onProgress?.(got, total > 0 ? total : d.size ?? 0); }, quiet.signal, { size: d.size ?? 0 });
+    } catch (e) {
+      if (quiet.signal.aborted) throw new Error('the download stopped coming; check the internet and try again, it goes on from where it was');
+      throw e;
+    } finally { clearTimeout(timer); bar.done(); }
   }
   const sidecarText = d.sidecar ? await (await fetch(d.sidecar)).text() : null;
   await verifySidecar(file, sidecarText, log, d.sha256);
@@ -295,7 +336,7 @@ export async function verifySidecar(archive: string, sidecarText: string | null,
   log('sha256 ok');
 }
 
-// macOS: build from the pinned source tarball.
+// A mac older than the ready-made build: build from the pinned source tarball.
 async function buildFromSource(plan: SetupPlan, log: Log): Promise<LlamaBinaries> {
   if (!have('cmake')) throw new Error('cmake is missing (brew install cmake ninja)\n' + buildInstructions());
   const dir = cacheDir();
@@ -340,13 +381,51 @@ export function tarProgram(platform: string = process.platform, env: NodeJS.Proc
   return path.win32.join(env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
 }
 
-// Linux and Windows: a release archive of the same tag.
-async function downloadRelease(plan: SetupPlan, log: Log): Promise<LlamaBinaries> {
+// Starts a program once and waits for it to end by itself. macOS looks a new program over the first
+// time it runs (48 s for llama-server on an M1, 0.1 s the second time): done here, with a line that
+// says so, it does not eat the 60 s a model has to load. It also proves the program runs at all.
+export function startsOnce(bin: string, arg: string, timeoutMs = 180_000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const p = spawn(bin, [arg], { stdio: 'ignore', windowsHide: true, env: childEnv(bin) });
+    // our own timer: spawn's is not cleared when the program cannot be started, and holds the process open
+    const timer = setTimeout(() => p.kill('SIGKILL'), timeoutMs);
+    p.on('error', (e) => { clearTimeout(timer); reject(e); });
+    p.on('exit', (code, signal) => { clearTimeout(timer); return (code === 0 ? resolve() : reject(new Error(`${path.basename(bin)} does not start on this computer (${signal ?? `code ${code}`})`))); });
+  });
+}
+
+// The finished folder becomes bin in one rename. Another setup that finished first keeps its bin
+// (it may be running from it) and this copy goes.
+export function putInPlace(out: string, bin: string): LlamaBinaries {
+  const theirs = unproven(bin) ? null : binariesUnder(bin, 3);
+  if (theirs) { fs.rmSync(out, { recursive: true, force: true }); return theirs; }
+  fs.rmSync(bin, { recursive: true, force: true });
+  fs.renameSync(out, bin);
+  const found = binariesUnder(bin, 3);
+  if (!found) throw new Error(`could not find the programs under ${bin}`);
+  return found;
+}
+
+// Folders an interrupted setup left behind; one younger than an hour may belong to a setup still running.
+export function dropOldStages(dir: string, now = Date.now()): void {
+  for (const n of fs.readdirSync(dir)) {
+    if (!/^bin\.new-\d+$/.test(n)) continue;
+    const p = path.join(dir, n);
+    try { if (now - fs.statSync(p).mtimeMs > 3600_000) fs.rmSync(p, { recursive: true, force: true }); } catch {}
+  }
+}
+
+// A release archive of the same tag.
+async function downloadRelease(plan: SetupPlan, log: Log, onProgress?: Progress): Promise<LlamaBinaries> {
   const dir = cacheDir();
   fs.mkdirSync(dir, { recursive: true });
   const files: string[] = [];
-  for (const d of plan.downloads) files.push(await fetchChecked(d, dir, log));
-  const out = path.join(dir, 'bin');
+  for (const d of plan.downloads) files.push(await fetchChecked(d, dir, log, onProgress));
+  // unpacked beside bin, then moved there in one step: cut off half way,
+  // nothing in bin says "ready". windows unpacks in place as before: a virus scanner can hold a folder
+  const bin = path.join(dir, 'bin');
+  const out = plan.platform === 'win32' ? bin : path.join(dir, `bin.new-${process.pid}`);
+  dropOldStages(dir);
   fs.rmSync(out, { recursive: true, force: true });
   fs.mkdirSync(out, { recursive: true });
   // tar reads zip too (bsdtar on windows 10+ and macOS; gnu tar on linux only
@@ -358,13 +437,28 @@ async function downloadRelease(plan: SetupPlan, log: Log): Promise<LlamaBinaries
     const rpc = RPC_NAMES.join(' or ');
     throw new Error(`the archive ${plan.downloads[0].name} has no ${rpc} inside (or no llama-server).\n` + buildInstructions());
   }
+  if (plan.platform === 'darwin') {
+    fs.writeFileSync(path.join(out, UNPROVEN), '');
+    const put = putInPlace(out, bin);
+    if (!unproven(bin)) return put;   // another setup's, started already
+    log('starting it once: macOS checks new programs the first time, up to a minute');
+    try {
+      await startsOnce(put.rpcServer, '--help');
+      await startsOnce(put.llamaServer, '--version');
+    } catch (e) {
+      fs.rmSync(bin, { recursive: true, force: true });
+      throw new Error(`${(e as Error).message}\n` + buildInstructions());
+    }
+    fs.rmSync(path.join(bin, UNPROVEN), { force: true });
+    return put;
+  }
   const placed = placeCudaRuntime(out, found.where);
   log(`cuda runtime: ${placed.length} files placed beside llama-server`);
   windowsRuntime(found.where, true, log);
-  return found;
+  return out === bin ? found : putInPlace(out, bin);
 }
 
-export async function setup(opts: { check?: boolean; dryRun?: boolean; log?: Log } = {}): Promise<LlamaBinaries | null> {
+export async function setup(opts: { check?: boolean; dryRun?: boolean; log?: Log; onProgress?: Progress } = {}): Promise<LlamaBinaries | null> {
   const log = opts.log ?? ((s) => console.log(s));
   const found = findLlama();
   if (found) {
@@ -395,7 +489,7 @@ export async function setup(opts: { check?: boolean; dryRun?: boolean; log?: Log
   const plan = await planSetup();
   for (const l of describePlan(plan)) log(l);
   if (opts.dryRun) return null;
-  const got = plan.action === 'build' ? await buildFromSource(plan, log) : await downloadRelease(plan, log);
+  const got = plan.action === 'build' ? await buildFromSource(plan, log) : await downloadRelease(plan, log, opts.onProgress);
   log(`ready: ${got.where}`);
   if (process.platform === 'win32') log(WINDOWS_FIREWALL_NOTE);
   return got;

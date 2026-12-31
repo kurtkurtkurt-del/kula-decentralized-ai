@@ -590,6 +590,8 @@ export async function startUi(opts: UiOptions): Promise<UiServer> {
     if (route === 'invite/new') return json(res, 200, await rotateInvite());
     // settings › model › vision model: which model reads photos (null: the smallest here), and fetching one
     if (route === 'settings/vision') { try { return json(res, 200, engine.setVision(body?.id ?? null)); } catch (e) { return fail(e); } }
+    // llama.cpp on this computer, once (ready.ts); how far it is comes with status
+    if (route === 'ready') return json(res, 200, engine.getReady(body?.yes === true));
     if (route === 'vision/fetch') {
       const sse = new Sse(res);
       open.add(res);

@@ -253,3 +253,17 @@ test('a split whose answer goes in circles: the circling card shows on the first
   look(snap({ devices: [dev()], models: [cur], work: { loaded: split, loops: { n: 1, at: AT, model: 'q4' } } }));
   assert.deepEqual(b.view().suggestions.filter((x: any) => x.id.startsWith('models:loop')), []);
 });
+
+test('a photo model is no step up for a chat model, however big; in place of another photo model it is', () => {
+  const chat = model({ id: 'chat', name: 'Chat', file: 'c.gguf', needMb: 1700 });
+  const eye = model({ id: 'eye', name: 'Eye', file: 'e.gguf', needMb: 2700, vision: true });
+  const eyeSmall = model({ id: 'eye-s', name: 'EyeS', file: 'es.gguf', needMb: 1500, vision: true });
+  const on = (m: any) => ({ loaded: loaded('here', m, [local]) });
+  const a = branch();
+  for (let i = 0; i < 4; i++) a.look(snap({ models: [chat, eye], work: on(chat) }));
+  assert.equal(a.card('models:bigger:eye'), undefined);
+  assert.equal(a.card('models:fetch:eye'), undefined);
+  const b = branch();
+  for (let i = 0; i < 4; i++) b.look(snap({ models: [eyeSmall, eye], work: on(eyeSmall) }));
+  assert.ok(b.card('models:bigger:eye'), 'the test itself can see a bigger card');
+});

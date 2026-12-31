@@ -473,7 +473,7 @@ test('mode here with a fake llama-server: a catalog model is fetched to this com
     await assert.rejects(engine.load({ model: 'tiny', mode: 'phone' }, () => {}), /no paired device/);
     // without llama.cpp, split and here say what is missing
     const bare = newEngine({ catalog: [model.entry] }).engine;
-    await assert.rejects(bare.load({ model: 'tiny', mode: 'split' }, () => {}), /split needs llama\.cpp/);
+    await assert.rejects(bare.load({ model: 'tiny', mode: 'split' }, () => {}), /not ready to run models yet/);
   } finally {
     await engine.close();
     llama.close();

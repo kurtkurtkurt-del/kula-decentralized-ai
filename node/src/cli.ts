@@ -22,7 +22,7 @@ const HELP = `kula-node: make this computer a worker in a kula cluster
 
 usage:
   kula-node                          a short menu (setup, share, peers, help)
-  kula-node setup [--check] [--dry-run] [--json]   get llama.cpp ${TAG} (build on macOS, download on linux/windows)
+  kula-node setup [--check] [--dry-run] [--json]   get llama.cpp ${TAG} (a checked download; an old macOS builds it)
       --check           only say whether it is here
       --dry-run         only say what would be fetched, how big, and its sha256
   kula-node share [options]          open the gate and wait for the phone

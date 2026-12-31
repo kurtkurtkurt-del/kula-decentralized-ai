@@ -76,7 +76,11 @@ export function create(ctx: BranchCtx): Branch {
     const slack = strict ? 1 : SLACK;
     const out: Suggestion[] = [];
     const L = s.work.loaded;
-    const models = [...s.models].sort(bySize);
+    const all = [...s.models].sort(bySize);
+    // a model made for photos is no step up for a chat: offered only when photos came, or in place of
+    // another one (31.12.2026: SmolVLM2 2.2B was offered instead of Qwen3.5 2B for being bigger)
+    const seesNow = !!L && !!(modelOf(s, L.model.id) ?? modelOf(s, L.model.file))?.vision;
+    const models = seesNow ? all : all.filter((m) => !m.vision);
     const host = fl.seats.find((x) => x.local) ?? null;
 
     if (!L && !s.work.loading) {

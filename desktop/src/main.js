@@ -64,7 +64,7 @@ function waitForChoice(choices = ['retry', 'skip']) {
   });
 }
 
-// what building llama.cpp on a Mac needs, looked at before setup starts rather than after it
+// what building llama.cpp on an older Mac needs, looked at before setup starts rather than after it
 // fails: Apple's command line tools (the compiler), then cmake (Homebrew). ninja only speeds it up.
 export function macNeeds() {
   const clt = spawnSync('xcode-select', ['-p'], { stdio: 'ignore' }).status === 0;
@@ -77,6 +77,10 @@ export function macNeeds() {
 
 async function macReady() {
   if (process.platform !== 'darwin') return true;
+  // the ready-made build needs nothing first; only an older macOS builds it here (setup --dry-run says which)
+  let plan = '';
+  await run(['setup', '--dry-run', '--json'], (l) => { plan += l; }).done;
+  try { if (JSON.parse(plan.slice(plan.indexOf('{'))).action === 'download') return true; } catch {}
   for (;;) {
     const needs = macNeeds();
     if (needs.every((n) => n.ok)) return true;
@@ -95,16 +99,14 @@ async function ensureLlama() {
   if (code === 0) return;
   // the page still works with phones without llama.cpp; "here" and "split" will say setup is missing
   if (!(await macReady())) return;
-  say('step', 'setting up llama.cpp b11157: once on this computer, a few minutes');
+  say('step', 'setting up llama.cpp b11157: once on this computer, a few minutes at most (about ten on an older macOS, which builds it)');
   for (;;) {
     // setup lines also go to stdout, so a run without anyone at the window (CI) shows its progress
     const s = run(['setup'], (l) => { console.log(`setup: ${l}`); say('line', l); });
     const code = await s.done;
     console.log(`kula: setup exited ${code}`);
     if (code === 0) { say('step', 'llama.cpp is ready'); return; }
-    say('failed', process.platform === 'darwin'
-      ? 'setup did not finish. the lines above say why (on a mac: xcode-select --install, then brew install cmake ninja).'
-      : 'setup did not finish. the lines above say why.');
+    say('failed', 'setup did not finish. the lines above say why.');
     if ((await waitForChoice()) === 'skip') return;   // the page still works with phones; "here" and "split" will say setup is missing
     say('step', 'trying again');
   }

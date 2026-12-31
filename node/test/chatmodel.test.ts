@@ -72,9 +72,9 @@ test('6 gone: a local file deleted, a catalog model no longer listed; stay with 
 test('7 no-llama: here or split without llama.cpp on this computer', () => {
   const s = cm.chatModelState(base({ status: st({ llama: false }) }));
   assert.equal(s.kind, 'no-llama');
-  assert.deepEqual(view(s), { text: 'Qwen3 0.6B ran on this computer: that needs llama.cpp on this computer (run kula-node setup).', buttons: ['pick another way → pick-mode *'] });
+  assert.deepEqual(view(s), { text: 'Qwen3 0.6B ran on this computer: this computer is not ready to run models yet. press “start a chat” to get it ready.', buttons: ['pick another way → pick-mode *'] });
   const split = { ...ranHere, mode: 'split', peers: ['p1'], names: ['pixel'] };
-  assert.equal(cm.chatModelState(base({ ran: split, status: st({ llama: false }) })).text, 'Qwen3 0.6B ran split over this computer, pixel: that needs llama.cpp on this computer (run kula-node setup).');
+  assert.equal(cm.chatModelState(base({ ran: split, status: st({ llama: false }) })).text, 'Qwen3 0.6B ran split over this computer, pixel: this computer is not ready to run models yet. press “start a chat” to get it ready.');
 });
 
 test('8 refetch: here or split, the file is not on this computer any more', () => {

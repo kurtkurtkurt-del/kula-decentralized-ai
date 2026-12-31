@@ -354,7 +354,7 @@ function build(getJson) {
       ? (r.chain.ok ? `records ${r.records.from}–${r.records.to} of the black box: the chain holds` : `the chain does not hold: ${r.chain.problem}`)
       : 'no record of the black box in this stretch';
     chainEl.className = `rp-chain${r.chain.ok ? '' : ' bad'}`;
-    note.textContent = r.summary.looks ? 'tokens are counted from each device’s tok/s while it answered: an estimate.' : 'the brain saw nothing in this stretch: kula-node ui was not running. pick another night.';
+    note.textContent = r.summary.looks ? 'tokens are counted from each device’s tok/s while it answered: an estimate.' : 'the brain saw nothing in this stretch: kula was not running. pick another night.';
     drawStage();
     pos = 0; i = -1;
     feedEl.replaceChildren();

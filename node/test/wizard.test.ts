@@ -259,8 +259,8 @@ test('modes: on the phone first and recommended; each card that cannot work says
   assert.deepEqual(wiz.modeCards({ model: MODELS[0], phone, peers: [phone], llama: true }).map((x: any) => x.mode), ['phone', 'here', 'apart', 'split']);
   assert.ok(c.phone.recommended && !c.phone.disabled && !c.here.disabled && !c.apart.disabled && !c.split.disabled);
   c = by(wiz.modeCards({ model: MODELS[0], phone, peers: [phone], llama: false }));
-  assert.match(c.here.why, /kula-node setup/);
-  assert.match(c.split.why, /kula-node setup/);
+  assert.match(c.here.why, /not ready to run models yet/);
+  assert.match(c.split.why, /not ready to run models yet/);
   assert.match(c.apart.why, /second phone/);
   assert.equal(c.phone.disabled, false);
   c = by(wiz.modeCards({ model: MODELS[2], phone, peers: [phone], llama: true }));
@@ -348,7 +348,7 @@ test('devices: this computer first (never for "phone"), ready ones first; split 
   assert.equal(ap[0].state, 'off');
   assert.match(ap[0].reason, /not on this computer/);
   assert.equal(wiz.pickRows({ mode: 'apart', peers: [], model: MODELS[1], llama: true })[0].state, 'ready');
-  assert.match(wiz.pickRows({ mode: 'apart', peers: [], model: MODELS[1], llama: false })[0].reason, /llama/);
+  assert.match(wiz.pickRows({ mode: 'apart', peers: [], model: MODELS[1], llama: false })[0].reason, /not ready to run models yet/);
 });
 
 test('devices: the ready ones come ticked, the rest not; apart leaves out what does not fit; the last unticks are kept', () => {

@@ -32,6 +32,7 @@ import { Seen, pairedFile, removePaired } from '../unpair.js';
 import { loadOrCreate as loadDeviceKey } from '../audit/key.js';
 import { ownerBlind, loadAttestConfig, loadStatusList, type AttestPolicy, type Why } from '../attest.js';
 import { home, repoRoots } from '../paths.js';
+import { Ready, type ReadyDeps, type ReadyView } from './ready.js';
 import { findLlama, sha256File, TAG, type LlamaBinaries } from '../llama.js';
 import { download, sha256Of } from '../download.js';
 import { hasLocalGpu, planForSplit, openSplit, startSplitServer, type MakeTunnel, type SlotRange, type SplitPlanned, type SplitSetup } from '../split.js';
@@ -265,7 +266,7 @@ export interface VisionRow { id: string; name: string; size: number; here: boole
 export interface VisionView { setting: string | null; chosen: string | null; list: VisionRow[]; llama: boolean }
 
 export const NO_VISION = 'no model on this computer sees photos: fetch one in settings › model › vision model (SmolVLM 500M is the smallest, 0.5 GB), or load one from the model list, under "sees photos".';
-export const VISION_NEEDS_SETUP = 'reading photos needs llama.cpp on this computer: run kula-node setup, then send the photo again.';
+export const VISION_NEEDS_SETUP = 'this computer is not ready to read photos yet: press “start a chat” to get it ready, then send the photo again.';
 
 export interface DeviceRow { id: string; name: string; local: boolean; busy: boolean; tps: number | null; done: number }
 // parts: in split mode, who holds which share of the model (this computer first); the phones in it are active
@@ -298,6 +299,7 @@ export interface Status {
   plan: string[];                              // why the model sits where it sits, in plain words
   decisions: { at: number; text: string }[];   // the last things that happened, newest last
   llama: boolean;                              // llama-server is here (split and here need it)
+  ready: ReadyView;                            // getting llama.cpp here, from the page (ready.ts)
   check: LoadCheck | null;                     // the loaded model's test question (D3); null: none asked yet
   preflight: PreflightView | null;             // the last split preflight (D1, D4); null: none since start
   asks: LoadAsk | null;                        // a load nobody's dialog was waiting for needs a yes; null: none
@@ -323,6 +325,7 @@ export interface EngineOptions {
   catalog?: CatalogEntry[];
   modelDirs?: string[];                  // where local .gguf files are looked for; the first is where downloads go
   llama?: LlamaBinaries | null | (() => LlamaBinaries | null);
+  ready?: ReadyDeps;                     // tests: getting llama.cpp without the network
   identity?: GateIdentity;
   probeMs?: number;
   log?: (s: string) => void;
@@ -660,7 +663,12 @@ export class Engine {
     if (!this.ident) this.ident = loadOrCreateIdentity(home(), loadDeviceKey());
     return this.ident;
   }
+  private readyOne: Ready | null = null;
+  private readyJob(): Ready { return (this.readyOne ??= new Ready({ log: (s) => this.log(s), ...this.opts.ready })); }
+  /** the page's "get it ready": llama.cpp on this computer; already here: nothing to do */
+  getReady(yes: boolean): ReadyView { return this.llama() ? this.readyJob().view() : this.readyJob().start(yes); }
   private llama(): LlamaBinaries | null {
+    if (this.readyOne?.view().running) return null;   // unpacked is not ready yet: it is started once first
     const l = this.opts.llama;
     if (typeof l === 'function') return l();
     return l === undefined ? findLlama() : l;
@@ -1906,6 +1914,7 @@ export class Engine {
       plan: [...this.plan],
       decisions: this.decisions.slice(-30),
       llama: !!(this.opts.startBackend || this.llama()),
+      ready: this.readyJob().view(),
       check: this.check ? { ...this.check } : null,
       preflight: this.lastPreflight ? structuredClone(this.lastPreflight) : null,
       asks: this.asks ? structuredClone(this.asks) : null,
@@ -1986,7 +1995,7 @@ export class Engine {
     const ctxMax = cat?.ctx_max ?? 32768;
     const ctx = Math.max(512, Math.min(ctxMax, Number(req.ctx) > 0 ? Math.floor(Number(req.ctx)) : 4096));
     const llama = this.llama();
-    if ((mode === 'split' || mode === 'here') && !llama && !this.opts.startBackend) throw new Error(`${mode} needs llama.cpp on this computer: run kula-node setup (or pick "phone")`);
+    if ((mode === 'split' || mode === 'here') && !llama && !this.opts.startBackend) throw new Error(`this computer is not ready to run models yet: press “start a chat” to get it ready`);
 
     // each device by the way that works now (devices.ts): its cable while it is plugged in
     // (the forward made again first: the port may have changed), else its wi-fi, else a relay

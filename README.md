@@ -27,10 +27,15 @@ and says when a device alone would be faster. Rule of thumb: jobs are split, mod
 iOS is out of scope for now: the app opens on iOS but runs no models (a Swift module is written
 on a branch, never built).
 
-## coming in the next version · 19 November 2026
+## coming in the next version · 31 December 2026
 
 On kula-main, in the computer apps (the chat page); the phone app is unchanged.
 
+- **A Mac is ready in about a minute.** kula fetches llama.cpp ready-made (11 MB, checked) instead
+  of building it: no command line tools, no Homebrew, no cmake (macOS 13.3 or newer). When it is
+  missing on any computer, the page has a button for it, *get this computer ready*.
+- **A first model in one tap.** *start a chat* puts one suggestion on top: the most capable model
+  that fits what the computer has free now, with its download size.
 - **An old chat remembers its model.** Opening it shows a line above the message box: which
   model it used and where, with one tap to load it again. It never loads by itself. When it
   cannot work it says why in red (the file was deleted, a device is no longer paired or does not

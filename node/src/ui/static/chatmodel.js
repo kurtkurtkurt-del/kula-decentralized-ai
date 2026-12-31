@@ -132,7 +132,7 @@ export function chatModelState({ ran = null, status = null, models = [], modelsK
 
   const local = ran.mode === 'here' || ran.mode === 'split';
   // 7: here and split need llama.cpp on this computer
-  if (local && !status?.llama) return out('no-llama', `${X} ran ${whereWords(ran)}: that needs llama.cpp on this computer (run kula-node setup).`, [btn('pick-mode', 'pick another way', true)]);
+  if (local && !status?.llama) return out('no-llama', `${X} ran ${whereWords(ran)}: this computer is not ready to run models yet. press “start a chat” to get it ready.`, [btn('pick-mode', 'pick another way', true)]);
   // 8: the file has to come again
   if (local && row.here === false) return out('refetch', `${X} is no longer on this computer: it has to be downloaded again (${gb(row.size ?? 0)}).`, [btn('load', 'download and load', true), btn('pick-model', 'pick another model')]);
 

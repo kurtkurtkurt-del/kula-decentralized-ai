@@ -212,7 +212,7 @@ export function modeFit(mode, needMb, { here = { max: 0, now: 0 }, devices = [],
 export function modeCards({ model = null, phone = null, peers = [], llama = false } = {}) {
   const localOnly = !!model && !model.catalog;
   const fetchNote = 'this file is only on this computer: phones fetch models from the internet';
-  const setup = 'needs llama.cpp on this computer: run kula-node setup';
+  const setup = 'this computer is not ready to run models yet';
   const reachable = peers.filter((p) => p.reach?.ok);
   const cards = [
     { mode: 'phone', title: phone?.kind === 'pc' ? 'on the other computer' : 'on the phone', sub: phone ? `${phone.name} runs it; this computer only carries the words` : 'one phone runs it', recommended: true,
@@ -310,7 +310,7 @@ export function deviceEntries(peers = []) {
 // This computer as an entry: always in a split (it keeps the first and last layers); in apart it
 // runs its own copy when llama.cpp is here and the model's file is too.
 export function hereEntry({ mode, model = null, llama = false, freeMb = null } = {}) {
-  const why = !llama ? 'needs llama.cpp on this computer: kula-node setup'
+  const why = !llama ? 'not ready to run models yet'
     : mode === 'apart' && model && !model.here ? 'the model file is not on this computer (load it once with "this computer" to fetch it)' : null;
   return { id: 'here', ids: ['here'], name: 'this computer', local: true, fixed: mode === 'split', state: why ? 'off' : 'ready', reason: why, via: ['main device'], far: false, ram: freeMb, ms: null, holds: null };
 }
@@ -496,7 +496,7 @@ export function choose({ model = null, rows = [], here = null } = {}) {
   const ready = (Array.isArray(rows) ? rows : []).filter((r) => r && !r.local && r.ticked === true && r.state === 'ready');
   const best = (a, b) => (a.far ? 1 : 0) - (b.far ? 1 : 0) || share(b) - share(a) || (a.ms ?? 1e9) - (b.ms ?? 1e9);
   const onPhone = (r, lead) => ({ mode: 'phone', picked: [r.id], why: `${lead}, so ${r.name} runs ${name} by itself and this computer only passes the words back and forth.` });
-  const noLlama = 'this computer cannot run models yet (it needs llama.cpp: run kula-node setup)';
+  const noLlama = 'this computer is not ready to run models yet';
 
   if (need === null) {
     if (hereOk) return { mode: 'here', picked: ['here'], why: `The size of ${name} is not known, so this computer runs it alone and no other device is used.` };

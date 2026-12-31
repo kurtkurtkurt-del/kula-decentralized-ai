@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import release from './fixtures/release-b11157.json' with { type: 'json' };
 import { pickAsset, buildInstructions, parseSidecar, digestSha256 } from '../src/assets.ts';
-import { verifySidecar, planSetup, describePlan, placeCudaRuntime, placeVcRuntime, vcRuntimeMissing, vcRuntimeDir, tarProgram, SOURCE_SIZE, SOURCE_SHA256 } from '../src/llama.ts';
+import { verifySidecar, planSetup, describePlan, placeCudaRuntime, placeVcRuntime, vcRuntimeMissing, vcRuntimeDir, tarProgram, SOURCE_SIZE, SOURCE_SHA256, MAC_BUILDS, macBuildRuns, startsOnce, findLlama, putInPlace, dropOldStages } from '../src/llama.ts';
 import { childEnv } from '../src/children.ts';
 import { bar, progressBar } from '../src/progress.ts';
 
@@ -31,7 +31,20 @@ test('the setup plan names every file, its size and the total up front', async (
     process.env.KULA_NVIDIA = '0';
     const win = await planSetup('win32', 'x64');
     assert.match(describePlan(win).join('\n'), /firewall/);
-    const mac = await planSetup('darwin', 'arm64');
+    // a mac: the release's own build, pinned here, nothing asked of github's api
+    for (const arch of ['arm64', 'x64']) {
+      const ready = await planSetup('darwin', arch, '23.6.0');
+      assert.equal(ready.action, 'download');
+      assert.equal(ready.downloads.length, 1);
+      const listed = release.assets.find((a) => a.name === ready.downloads[0].name)!;
+      assert.ok(listed, 'the pinned name is in the recorded release');
+      assert.equal(ready.downloads[0].url, listed.browser_download_url);
+      assert.equal(ready.downloads[0].sha256, MAC_BUILDS[arch].sha256);
+      assert.match(ready.downloads[0].sha256!, /^[0-9a-f]{64}$/);
+      assert.equal(ready.totalBytes, MAC_BUILDS[arch].size);
+    }
+    // older than the build's macOS 13.3: from the source, as before
+    const mac = await planSetup('darwin', 'arm64', '22.3.0');
     assert.equal(mac.action, 'build');
     assert.equal(mac.totalBytes, SOURCE_SIZE);
     assert.equal(mac.downloads[0].sha256, SOURCE_SHA256);
@@ -42,6 +55,58 @@ test('the setup plan names every file, its size and the total up front', async (
       if (v === undefined) delete process.env[k]; else process.env[k] = v;
     }
   }
+});
+
+test('which macs the ready-made build runs on (macOS 13.3 is darwin 22.4)', () => {
+  for (const r of ['22.4.0', '22.6.0', '23.6.0', '26.0.0']) assert.equal(macBuildRuns(r), true, r);
+  for (const r of ['22.3.0', '21.6.0', '', 'x']) assert.equal(macBuildRuns(r), false, r);
+});
+
+test('startsOnce: a program that starts passes, one that fails, hangs or is missing does not', { skip: process.platform === 'win32' }, async () => {
+  await startsOnce('/bin/echo', '--version');
+  await assert.rejects(startsOnce('/bin/ls', '/no/such/path'), /ls does not start on this computer \(code \d+\)/);
+  await assert.rejects(startsOnce('/bin/sleep', '30', 200), /sleep does not start on this computer \(SIGKILL\)/);
+  await assert.rejects(startsOnce('/no/such/program', '--version'), /ENOENT/);
+});
+
+test('setup finishes beside bin and moves there in one step; what an interrupted one left is not "ready"', { skip: process.platform === 'win32' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kula-stage-'));
+  const fill = (d: string, word: string) => {
+    fs.mkdirSync(path.join(d, 'llama-b1'), { recursive: true });
+    for (const n of ['ggml-rpc-server', 'llama-server']) fs.writeFileSync(path.join(d, 'llama-b1', n), word);
+  };
+  const bin = path.join(dir, 'bin');
+  try {
+    // half a bin (one program) is replaced by the finished folder
+    fs.mkdirSync(bin); fs.writeFileSync(path.join(bin, 'llama-server'), 'half');
+    fill(path.join(dir, 'bin.new-1'), 'whole');
+    const got = putInPlace(path.join(dir, 'bin.new-1'), bin);
+    assert.equal(got.where, path.join(bin, 'llama-b1'));
+    assert.equal(fs.readFileSync(got.llamaServer, 'utf8'), 'whole');
+    assert.equal(fs.existsSync(path.join(dir, 'bin.new-1')), false);
+    // a setup that comes second leaves the first one's programs alone
+    fill(path.join(dir, 'bin.new-2'), 'second');
+    assert.equal(fs.readFileSync(putInPlace(path.join(dir, 'bin.new-2'), bin).llamaServer, 'utf8'), 'whole');
+    // one that was put in place but never started (kula closed during the first start) is not ready
+    const before = { home: process.env.KULA_NODE_HOME, dir: process.env.KULA_LLAMA_DIR };
+    process.env.KULA_NODE_HOME = dir;
+    process.env.KULA_LLAMA_DIR = bin;
+    try {
+      assert.equal(findLlama()?.where, path.join(bin, 'llama-b1'));
+      fs.writeFileSync(path.join(bin, '.not-started-yet'), '');
+      assert.notEqual(findLlama()?.where, path.join(bin, 'llama-b1'));
+      fill(path.join(dir, 'bin.new-4'), 'again');
+      assert.equal(fs.readFileSync(putInPlace(path.join(dir, 'bin.new-4'), bin).llamaServer, 'utf8'), 'again');
+    } finally {
+      for (const [k, v] of [['KULA_NODE_HOME', before.home], ['KULA_LLAMA_DIR', before.dir]] as const) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+    // leftovers go after an hour, never bin itself or a fresh one
+    fill(path.join(dir, 'bin.new-3'), 'x');
+    dropOldStages(dir);
+    assert.equal(fs.existsSync(path.join(dir, 'bin.new-3')), true);
+    dropOldStages(dir, Date.now() + 2 * 3600_000);
+    assert.deepEqual(fs.readdirSync(dir), ['bin']);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('the progress bar', () => {
