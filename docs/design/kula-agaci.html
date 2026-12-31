@@ -1,0 +1,187 @@
+<title>kula ağacı</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&display=swap">
+<style>
+/* layout: one trunk word at the top, a rail, branch columns hanging from it; boxes inside each branch */
+:root{
+  --bg:#f3f5f2; --panel:#ffffff; --fg:#1b2420; --muted:#5d6b64; --line:#b9c6bf; --accent:#1f7a5a;
+  --ok:#1f7a5a; --ok-bg:#e1f2ea; --field:#9a6a00; --field-bg:#fbf0d4; --wip:#2a5fa8; --wip-bg:#e2ebf8; --plan:#6b6f75; --plan-bg:#eceef0;
+  --display:"Space Grotesk",ui-sans-serif,system-ui,sans-serif; --body:"Inter",ui-sans-serif,system-ui,sans-serif;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#121714; --panel:#1a211d; --fg:#e4ece7; --muted:#9aaaa2; --line:#3a4842; --accent:#5fcf9e;
+  --ok:#6fd6a6; --ok-bg:#183327; --field:#e8b84a; --field-bg:#33290f; --wip:#86b2f0; --wip-bg:#18263b; --plan:#a9aeb4; --plan-bg:#24292d; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#121714; --panel:#1a211d; --fg:#e4ece7; --muted:#9aaaa2; --line:#3a4842; --accent:#5fcf9e;
+  --ok:#6fd6a6; --ok-bg:#183327; --field:#e8b84a; --field-bg:#33290f; --wip:#86b2f0; --wip-bg:#18263b; --plan:#a9aeb4; --plan-bg:#24292d; color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font-family:var(--body);line-height:1.45;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:28px 48px}
+.wrap{max-width:1400px;margin:0 auto;display:flex;flex-direction:column;gap:22px}
+header{text-align:center;display:flex;flex-direction:column;align-items:center;gap:6px}
+.trunk{font-family:var(--display);font-weight:700;font-size:clamp(2.6rem,7vw,4.2rem);letter-spacing:-.02em;
+  border:2px solid var(--accent);color:var(--accent);border-radius:14px;padding:4px 28px;background:var(--panel)}
+.sub{color:var(--muted);max-width:62ch;text-wrap:balance}
+.legend{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;font-size:.8rem}
+.chip{border-radius:99px;padding:2px 9px;font-weight:600;font-size:.72rem;letter-spacing:.02em;white-space:nowrap}
+.ok{background:var(--ok-bg);color:var(--ok)} .field{background:var(--field-bg);color:var(--field)}
+.wip{background:var(--wip-bg);color:var(--wip)} .plan{background:var(--plan-bg);color:var(--plan)}
+.stem{width:2px;height:22px;background:var(--line);margin:0 auto}
+.tree{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px;border-top:2px solid var(--line);padding-top:0;position:relative}
+.branch{display:flex;flex-direction:column;gap:8px;min-width:0}
+.branch::before{content:"";width:2px;height:18px;background:var(--line);align-self:center}
+.bhead{background:var(--fg);color:var(--bg);border-radius:10px;padding:8px 12px;font-family:var(--display);font-weight:700;font-size:1rem}
+.bhead small{display:block;font-family:var(--body);font-weight:400;font-size:.75rem;opacity:.75}
+.box{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 10px;display:flex;flex-direction:column;gap:4px;margin-left:12px;position:relative}
+.box::before{content:"";position:absolute;left:-13px;top:16px;width:12px;height:2px;background:var(--line)}
+.branch .boxes{display:flex;flex-direction:column;gap:8px;border-left:2px solid var(--line);margin-left:10px;padding-bottom:4px}
+.box .t{font-weight:600;font-size:.88rem}
+.box .d{color:var(--muted);font-size:.78rem}
+.box .m{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:.72rem;color:var(--muted)}
+section.time{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px}
+section.time h2{font-family:var(--display);font-size:1.1rem;margin:0}
+.bars{display:grid;grid-template-columns:auto 1fr auto;gap:6px 10px;align-items:center;font-size:.82rem;font-variant-numeric:tabular-nums}
+.bar{height:12px;background:var(--accent);border-radius:3px}
+.rel{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:.8rem;color:var(--muted)}
+.rel b{color:var(--fg)}
+.note{font-size:.78rem;color:var(--muted);text-align:center}
+@media (max-width:1100px){.tree{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:760px){.tree{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:520px){.tree{grid-template-columns:1fr;border-top:none;border-left:2px solid var(--line);padding-left:10px}
+  .branch::before{display:none} .stem{margin:0 0 0 0}}
+</style>
+
+<div class="wrap">
+  <header>
+    <div class="trunk">kula</div>
+    <div class="sub">Telefonlarını, tabletlerini ve bilgisayarlarını tek bir yapay zekâ kümesine bağlayan, açık modelleri kendi cihazlarında çalıştıran proje. Her dal bir iş alanı, her kutu bir özellik.</div>
+    <div class="legend">
+      <span class="chip ok">çalışıyor</span>
+      <span class="chip field">yazıldı, gerçek cihazda denenmedi</span>
+      <span class="chip wip">şu an yapılıyor</span>
+      <span class="chip plan">plan / tasarım</span>
+    </div>
+  </header>
+  <div class="stem"></div>
+  <div class="tree" id="tree"></div>
+
+  <section class="time">
+    <h2>Zaman nereye gitti</h2>
+    <div class="bars" id="bars"></div>
+    <div class="rel" id="rel"></div>
+  </section>
+  <div class="note" id="stamp"></div>
+</div>
+
+<script>
+// Update here when kula gains a feature: add a box to its branch, set s: ok | field | wip | plan, and v: the version.
+const UPDATED = "31 Aralık 2026";
+const BRANCHES = [
+  {t:"Yakındaki cihazları bağlama", s:"aynı oda, aynı wi-fi, kablo", boxes:[
+    {t:"Telefonu QR ile ekleme", d:"Telefon bilgisayarın QR kodunu okuyup katılır.", s:"ok", v:"0.2"},
+    {t:"Bilgisayar ekleme", d:"Bir bilgisayar 'bu bilgisayarı paylaş', öteki tek kullanımlık kodla 'bilgisayar ekle'.", s:"field", v:"0.4"},
+    {t:"Adresi elle yazma", d:"Wi-fi cihazları birbirinden saklarsa adresle ekleme; cihaz belleğini kendisi söyler.", s:"ok", v:"0.5.1"},
+    {t:"Kablo, wi-fi, hotspot", d:"Cihazlar doğrudan konuşur, aracı sunucu yok.", s:"ok", v:"0.2"},
+    {t:"Cihazı çıkarma", d:"Eşleşmiş bir cihaz tek tuşla kesilir, sonra reddedilir.", s:"ok", v:"0.2"},
+    {t:"Ev / çevre ayrımı", d:"Her cihaz senin (ev) ya da arkadaşının (çevre) olarak işaretli.", s:"ok", v:"0.3"},
+  ]},
+  {t:"Uzaktaki cihazları bağlama", s:"internet üzerinden, aracısız", boxes:[
+    {t:"Anchor bilgisayar", d:"Evde açık kalan bilgisayar dışarıdan ulaşılabilir kapı olur.", s:"field", v:"0.6"},
+    {t:"Davet kodu", d:"10 dakikalık tek kullanımlık kod ya da QR; benim mi, arkadaşın mı diye sorar.", s:"field", v:"0.6"},
+    {t:"'Evet, benim' onayı", d:"Kendi cihazın sen onaylayana kadar arkadaş cihazı gibi sınırlı kalır.", s:"field", v:"0.7"},
+    {t:"Yolu kendi seçer", d:"Önce aynı wi-fi, sonra doğrudan internet, sonra anchor.", s:"field", v:"0.6"},
+    {t:"İkinci anchor", d:"Evin adresi değişince çevre yeni davet olmadan birbirini bulur.", s:"field", v:"0.6"},
+    {t:"Arkadaşa günlük sınır", d:"Arkadaş cihazı anchor'dan günde belli bir miktar geçebilir (5 GB).", s:"field", v:"0.6"},
+    {t:"Saha testi", d:"Gerçek router, mobil veri, ikinci ev: docs/ANCHOR-TEST.md. Bu Mac anchor olamıyor.", s:"plan", v:"bekliyor"},
+    {t:"Aracı (relay)", d:"Repoda var, kimse barındırmıyor, varsayılan kapalı. Karar: aracı yok.", s:"plan", v:"park"},
+  ]},
+  {t:"Modeli çalıştırma", s:"bir model, birden çok cihaz", boxes:[
+    {t:"Tek başına (alone)", d:"Model tek cihazda çalışır.", s:"ok", v:"0.2"},
+    {t:"Yan yana (apart)", d:"Her cihazda bir kopya; her soru ilk bitirecek cihaza gider, hızlar toplanır.", s:"ok", v:"0.2"},
+    {t:"Bölünmüş (split)", d:"Tek modelin katmanları cihazlara dağılır; en güçlüye en ağır katman.", s:"ok", v:"0.5"},
+    {t:"İnternet üzerinden split", d:"Ölçülen bağlantıyla hız tahmini, %2–3 sapma.", s:"field", v:"0.6"},
+    {t:"Gerçek hızı öğrenme", d:"Her cevaptan cihazın hızını öğrenir, sonraki planı buna göre yapar.", s:"ok", v:"0.5"},
+    {t:"Kesilen cevaba devam", d:"Bir cihaz split'in ortasında giderse cevap kaldığı yerden sürer.", s:"ok", v:"0.5"},
+    {t:"İşlemcili bilgisayarlar split'te", d:"Ekran kartı olmayan Windows/Linux da katılır.", s:"field", v:"0.5.1"},
+    {t:"Güvenli model indirme", d:"Kaldığı yerden devam, sha256 tutmazsa dosya kullanılmaz.", s:"ok", v:"0.2"},
+  ]},
+  {t:"Model türleri ve sohbet", s:"ne tür işler yapılıyor", boxes:[
+    {t:"Sohbet modeli", d:"Puanı 100 üzerinden; cihazlara sığan en iyisini önerir.", s:"ok", v:"sonraki"},
+    {t:"Kodlama modeli", d:"Başlangıç menüsünde ayrı bir seçenek.", s:"ok", v:"sonraki"},
+    {t:"Görüntü tanıma", d:"Sohbete 3 fotoğraf; SmolVLM 500M, SmolVLM2 2.2B, Gemma 3 4B.", s:"ok", v:"0.2"},
+    {t:"Beceriler (/)", d:"Basitçe anlat, yazımı düzelt, özetle, çevir; 4 eğlenceli; kendi becerin.", s:"ok", v:"sonraki"},
+    {t:"Eski sohbet modelini hatırlar", d:"Tek dokunuşla geri yükler; çalışamıyorsa kırmızıyla nedenini söyler.", s:"ok", v:"sonraki"},
+    {t:"Uzun cevap + devam et", d:"3072 token; sınırda kesilirse 'devam' düğmesi.", s:"ok", v:"sonraki"},
+    {t:"Döngü bekçisi", d:"Aynı satırları tekrar tekrar yazan modeli yakalar, cevabı orada keser.", s:"field", v:"sonraki"},
+    {t:"Kısır düşünme uyarısı", d:"Düşünürken dönüp duran modeli fark eder; yalnızca uyarır.", s:"field", v:"sonraki"},
+    {t:"Konuşma modu (telefon)", d:"Sesle konuş, sesli cevap; takvim, mesaj, not. Veri telefonda kalır.", s:"field", v:"0.5"},
+  ]},
+  {t:"Beyin", s:"izler, önerir, sen karar verirsin", boxes:[
+    {t:"Tanrının gözü", d:"Her 5 saniyede kümeye bir bakış; 12 dala dağıtır.", s:"ok", v:"0.2"},
+    {t:"12 dal", d:"Duyular, hafıza, tahmin, öğrenme, bağlantılar, güven, sınırlar gerçek iş yapıyor; 5'i hâlâ ince.", s:"ok", v:"0.2"},
+    {t:"Kara kutu", d:"Zincirli kayıt; bir satır değişirse zincir kırılır. Prompt, cevap, anahtar yok.", s:"ok", v:"0.2"},
+    {t:"Kabul / ret kartları", d:"Kart somut bir değişiklik önerir; kabul, 10 dk geri al, ret bir hafta susar.", s:"ok", v:"0.7"},
+    {t:"Gece tekrarı", d:"Dün gece hangi cihaz ne yaptı, 30 saniyede.", s:"ok", v:"0.3"},
+    {t:"Gece müsaitlik tahmini", d:"Hangi cihaz gece ne zaman boş; 0.3'e göre iki kat isabetli.", s:"ok", v:"0.4"},
+    {t:"Beyin = ölçülen matematik ağı", d:"13 dalı ölçümle en iyi hâle getirme hedefi.", s:"plan", v:"hedef"},
+  ]},
+  {t:"Güvenlik", s:"sadece kendi çevren", boxes:[
+    {t:"Kapı (gate)", d:"Ağa açık tek port; model sunucusu yalnızca cihazın içinde.", s:"ok", v:"0.2"},
+    {t:"Şifreli bağlantı", d:"Cihaz sertifikaları arasında TLS 1.3, ilk eşleşmede tek seferlik kod.", s:"ok", v:"0.5"},
+    {t:"İmzalı defter", d:"Her cihaz yaptığını kendi anahtarıyla imzalı zincire yazar.", s:"ok", v:"0.2"},
+    {t:"Tek güvenlik raporu", d:"Bütün küme için tek hüküm: yeşil ya da kırmızı.", s:"ok", v:"0.2"},
+    {t:"Donanım tasdiki", d:"Telefonun kilitli ve resmi kula sürümü olduğunu gösteren ipucu.", s:"ok", v:"0.3"},
+    {t:"İki güvenlik incelemesi", d:"0.5'te 138 bulgu (1 ciddi, düzeltildi); 0.7'de ciddi bulgu yok.", s:"ok", v:"0.5 / 0.7"},
+    {t:"Kendi imza anahtarı", d:"Apk kula'nın kendi anahtarıyla imzalı.", s:"ok", v:"0.3"},
+  ]},
+  {t:"Gece işleri", s:"cihazlar şarjdayken çalışır", boxes:[
+    {t:"Proje planla", d:"Ne, ne zaman, hangi model, hangi cihazlar.", s:"ok", v:"0.2"},
+    {t:"Telefonda gece modu", d:"Şarjda, pil eşiğin üstünde, ısınmıyorsa çalışır; şart bozulunca durur.", s:"ok", v:"0.2"},
+    {t:"Sabah raporu", d:"Birimler, doğru kontroller, cihaz başına hız, süre, watt-saat.", s:"ok", v:"0.2"},
+    {t:"İstek incelemesi", d:"Gece işinde parola, anahtar, gizli talimat varsa uyarır.", s:"ok", v:"0.3"},
+    {t:"Arkadaşlar arası ödünç", d:"Gece saatlerini paylaşma: teklif, istek, imzalı makbuz, para yok.", s:"plan", v:"tasarım"},
+  ]},
+  {t:"Uygulamalar ve yayın", s:"kim nereden indirir", boxes:[
+    {t:"Android uygulaması", d:"Telefon ve tablet; llama.cpp b11157.", s:"ok", v:"0.2"},
+    {t:"Mac uygulaması", d:"Kendi simgesi, ilk açılışta llama.cpp'yi kurar.", s:"ok", v:"0.2"},
+    {t:"Linux uygulaması", d:"Ubuntu, Debian; yalnızca GitHub test makinelerinde denendi.", s:"field", v:"0.4"},
+    {t:"Windows uygulaması", d:"Windows 10/11, yönetici yetkisi gerekmez; test makinelerinde denendi.", s:"field", v:"0.4"},
+    {t:"Site ve indirme sayfası", d:"Sürüm notları sade dille.", s:"ok", v:"0.2"},
+    {t:"iOS", d:"Uygulama açılıyor ama model çalıştırmıyor; Swift modülü bir dalda.", s:"plan", v:"kapsam dışı"},
+  ]},
+  {t:"Hedef", s:"Ocak 2027 ortası", boxes:[
+    {t:"En iyi açık model arkadaş telefonlarında", d:"Modelden bağımsız altyapı, internet üzerinden, kendi yazılımımız ve güvenliğimizle.", s:"plan", v:"hedef"},
+    {t:"Bir ev anchor olabilir mi kontrolü", d:"Router, IPv6, operatör paylaşımlı adres (CGNAT) okunup düz cümleyle söylenir.", s:"plan", v:"öneri"},
+    {t:"Sonuç doğrulama", d:"Ara sıra bir parça ikinci cihazda tekrar; tutmazsa beyin kartı.", s:"plan", v:"öneri"},
+  ]},
+];
+const STATUS = {ok:["ok","çalışıyor"],field:["field","sahada denenmedi"],wip:["wip","yapılıyor"],plan:["plan","plan"]};
+const tree = document.getElementById("tree");
+for (const b of BRANCHES){
+  const col = document.createElement("div"); col.className="branch";
+  const h = document.createElement("div"); h.className="bhead";
+  h.textContent=b.t; const sm=document.createElement("small"); sm.textContent=b.s; h.appendChild(sm);
+  const list=document.createElement("div"); list.className="boxes";
+  for (const x of b.boxes){
+    const el=document.createElement("div"); el.className="box";
+    const [cls,label]=STATUS[x.s];
+    el.innerHTML=`<div class="t"></div><div class="d"></div><div class="m"><span class="chip ${cls}">${label}</span><span></span></div>`;
+    el.querySelector(".t").textContent=x.t; el.querySelector(".d").textContent=x.d;
+    el.querySelector(".m span:last-child").textContent=x.v;
+    list.appendChild(el);
+  }
+  col.append(h,list); tree.appendChild(col);
+}
+// commits per period, from git log on kula-main
+const TIME = [["Ağustos sonu–Eylül başı","başlangıç, telefon ve küme",133],["Eylül sonu","",91],["Ekim","",164],["Kasım 1–19","beyin, güvenlik, anchor, 0.2–0.7",556]];
+const max=Math.max(...TIME.map(r=>r[2]));
+const bars=document.getElementById("bars");
+for (const [p,n,c] of TIME){
+  const a=document.createElement("div"); a.textContent=p+(n?" · "+n:"");
+  const w=document.createElement("div"); const bar=document.createElement("div"); bar.className="bar"; bar.style.width=(c/max*100)+"%"; w.appendChild(bar);
+  const k=document.createElement("div"); k.textContent=c+" commit";
+  bars.append(a,w,k);
+}
+const REL=[["0.2","10 Kas"],["0.3","11 Kas"],["0.4","13 Kas"],["0.5","15 Kas"],["0.5.1","16 Kas"],["0.6","17 Kas"],["0.7","17 Kas"],["sonraki","19 Kas, yayımlanmadı"]];
+document.getElementById("rel").innerHTML=REL.map(([v,d])=>`<span><b>${v}</b> ${d}</span>`).join("");
+document.getElementById("stamp").textContent="Son güncelleme: "+UPDATED+" · toplam 944 commit";
+</script>
