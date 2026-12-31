@@ -236,7 +236,10 @@ export async function prepareSplit(opts: SplitOptions): Promise<SplitSetup> {
 // the tensor split. Pure, so the test can check it without a binary.
 export function splitServerArgs(modelFile: string, port: number, ctx: number, setup: Pick<SplitSetup, 'rpcArg' | 'tensorSplitArg'> & { ngl?: number }): string[] {
   const args = ['--host', '127.0.0.1', '--port', String(port), '-m', modelFile, '-c', String(ctx), '-ngl', String(setup.ngl ?? 99), '--no-webui'];
-  if (setup.rpcArg) args.push('--rpc', setup.rpcArg, '--tensor-split', setup.tensorSplitArg);
+  // --cache-ram 0: else llama-server fetches a chat's memory back from the other devices whenever
+  // another chat is asked, and sends it again on the way back: 105 MB each way for 1800 tokens,
+  // unasked (measured 31.12.2026). The last chats stay where they are, in the devices' own memory.
+  if (setup.rpcArg) args.push('--rpc', setup.rpcArg, '--tensor-split', setup.tensorSplitArg, '--cache-ram', '0');
   return args;
 }
 

@@ -49,8 +49,9 @@ test('split: probe, plan, tunnels; a dead peer and a wrong secret drop out befor
     // llama.cpp's order: the rpc workers first, this computer (and the output layer) last
     assert.equal(setup.tensorSplitArg, llamaSplit(setup.plan, setup.plan.used.length ? (setup.plan.localLayers ?? 0) + setup.plan.used.reduce((a, u) => a + u.layers, 0) : 0, true).tensorSplit.join(','));
     const args = splitServerArgs('/m/x.gguf', 8080, 2048, setup);
+    assert.equal(args[args.indexOf('--cache-ram') + 1], '0', 'a chat\'s memory does not cross the network when another is asked');
     assert.deepEqual(args.slice(0, 10), ['--host', '127.0.0.1', '--port', '8080', '-m', '/m/x.gguf', '-c', '2048', '-ngl', String(setup.ngl)]);
-    assert.deepEqual(args.slice(-4), ['--rpc', setup.rpcArg, '--tensor-split', setup.tensorSplitArg]);
+    assert.deepEqual(args.slice(-6), ['--rpc', setup.rpcArg, '--tensor-split', setup.tensorSplitArg, '--cache-ram', '0']);
     // the tunnels really reach the workers' rpc ports (echo here)
     for (const t of setup.tunnels) {
       const echoed = await new Promise<string>((resolve, reject) => {
@@ -78,6 +79,7 @@ test('split: too big even together is TooBig; with no worker the arguments carry
   await assert.rejects(prepareSplit({ modelBytes: 48 * 1024 * MB, localFreeMb: 4000, localBw: 20, peers: [] }), TooBig);
   assert.equal(alone.rpcArg, '');
   assert.ok(!splitServerArgs('/m/x.gguf', 1, 1, alone).includes('--rpc'));
+  assert.ok(!splitServerArgs('/m/x.gguf', 1, 1, alone).includes('--cache-ram'), 'alone it keeps the chats in this computer\'s memory');
 });
 
 test('split: without llama.cpp the start fails with the setup hint; with a fake llama-server it waits for /health', async () => {
@@ -102,7 +104,7 @@ test('split: without llama.cpp the start fails with the setup hint; with a fake 
   const child = await startSplitServer({ rpcServer: bin, llamaServer: bin, where: dir }, '/m/x.gguf', 512, { ...setup, rpcArg: '127.0.0.1:1,127.0.0.1:2', tensorSplitArg: '1,2,3' }, (s) => logs.push(s));
   try {
     const args = JSON.parse(fs.readFileSync(path.join(dir, 'args.json'), 'utf8'));
-    assert.deepEqual(args.slice(-4), ['--rpc', '127.0.0.1:1,127.0.0.1:2', '--tensor-split', '1,2,3']);
+    assert.deepEqual(args.slice(-6), ['--rpc', '127.0.0.1:1,127.0.0.1:2', '--tensor-split', '1,2,3', '--cache-ram', '0']);
     assert.equal((await fetch(`http://127.0.0.1:${child.port}/health`)).status, 200);
     assert.ok(logs.some((l) => l.includes('llama-server listening')));
   } finally {
