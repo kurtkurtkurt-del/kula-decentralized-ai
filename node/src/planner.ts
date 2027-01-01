@@ -9,7 +9,7 @@ import { REMOTE_NO_SPLIT, peerTls, dialOf, candidates, type Peer } from './peers
 import { probe as gateProbe, probeOver, TOO_MANY_DIALS, type ProbeResult, type TlsClient } from './gate.js';
 import type { GateIdentity } from './tls.js';
 import { isAnchorRoad, openRoad, pickRoute, roadContext, roads, roadWords, type RoadContext } from './road.js';
-import { DEFAULT_BW, DEFAULT_EFF, LOCAL_SHARE, MB, planShares, RPC_ROUND_TRIPS, withMeasured, WORKER_SHARE, type Estimate, type SimModel, type SimNet } from './sim.js';
+import { ACT_BYTES, DEFAULT_BW, DEFAULT_EFF, LOCAL_SHARE, MB, planShares, RPC_ROUND_TRIPS, withMeasured, WORKER_SHARE, type Estimate, type SimModel, type SimNet } from './sim.js';
 
 export { LOCAL_SHARE, WORKER_SHARE, MB };
 export type { Peer };
@@ -32,6 +32,7 @@ export interface Plan {
   learned?: string[];      // devices whose speed came from their answers ('me': this computer)
   seenTps?: number | null; // this split's last real tok/s
   computeScale?: number;   // the k this plan used, learned from this split's answers (learn.ts)
+  readS?: number;          // seconds on the way before the first word, per 1 000 tokens of text read (readSeconds)
 }
 
 export class TooBig extends Error {
@@ -85,6 +86,16 @@ export function workerNet(p: Pick<Peer, 'link'>, net: SimNet): SimNet | undefine
   return { mbps: l.mbps != null && l.mbps > 0 ? l.mbps : net.mbps, rttMs: l.rttMs ?? net.rttMs };
 }
 
+// Reading a text before the answer starts: every token's state goes to each worker and back, in
+// batches of 512, so a long text over a slow link waits on the way, not on the computing. Measured
+// 1.1.2027 (one Mac, one worker, 1 262 tokens): 10.4 KB a token for hidden 1024 and 18.4 for 2048,
+// both ways together (this formula: 8 and 16); a 5 MB/s cap added 1.9 and 2.9 s (this: 2.0 and 3.9,
+// the upper end, since a batch can compute while the next one travels).
+export const READ_BATCH = 512;
+export function readSeconds(hidden: number, links: SimNet[], tokens = 1000): number {
+  return links.reduce((a, n) => a + (2 * tokens * hidden * ACT_BYTES) / (n.mbps * 1e6) + (Math.ceil(tokens / READ_BATCH) * n.rttMs) / 1000, 0);
+}
+
 export function planSplit(input: PlanInput): Plan {
   // the network of a worker that was never measured (the old guess); a measured one brings its own
   const net = input.net ?? { mbps: 30, rttMs: 3 };
@@ -100,6 +111,7 @@ export function planSplit(input: PlanInput): Plan {
         return { ...scaled(withMeasured({ id: p.id, capMb: w.capMb, bw: w.bw, eff: input.peerEff?.[p.id] ?? w.eff }, input.model, input.peerTps?.[p.id])), ...(own ? { net: own } : {}) };
       }),
     });
+    const links = sim.used.map((u) => workerNet(input.peers.find((p) => p.id === u.id) as Peer, net) ?? net);
     return {
       mode: 'split',
       used: sim.used.map((u) => ({ ...(input.peers.find((p) => p.id === u.id) as Peer), assignedMb: u.assignedMb, layers: u.layers })),
@@ -108,6 +120,7 @@ export function planSplit(input: PlanInput): Plan {
       localMb: sim.localMb, localLayers: sim.localLayers, fitsAlone: sim.fitsAlone, aloneFaster: sim.aloneFaster, totalMb: sim.totalMb, needMb: sim.needMb, est: sim.est, estAlone: sim.estAlone,
       learned: [...(input.localLearned ? ['me'] : []), ...input.peers.filter((p) => input.peerEff?.[p.id] !== undefined).map((p) => p.id)], seenTps: input.seenTps ?? null,
       ...(k !== null ? { computeScale: k } : {}),
+      ...(links.length ? { readS: readSeconds(input.model.hidden, links) } : {}),
     };
   } catch (e) {
     if ((e as Error).message === 'toobig' || (e as Error).message === 'local') {
@@ -251,6 +264,10 @@ export function explainPlan(pl: Plan, model: string, nameOf: (p: Peer) => string
   if (pl.est && pl.used.length) {
     const how = pl.computeScale != null ? 'the speed learned from this split\'s earlier answers, and the network' : pl.learned?.length ? 'worked out from memory speeds, what the devices showed in earlier answers, and the network' : 'worked out from memory speeds and the network, not measured yet';
     out.push(`estimate: about ${tpsRange(pl.est.tps)} tok/s (${how}).${pl.seenTps ? ` last time this split ran at ${pl.seenTps} tok/s.` : ''}`);
+  }
+  // said only when a person would notice the wait, and only for links that were measured
+  if (pl.used.length && (pl.readS ?? 0) >= 2 && pl.used.every((u) => u.link?.mbps != null)) {
+    out.push(`a long text waits on the way before the answer starts: about ${Math.round(pl.readS!)} s more for every 1,000 tokens (some 700 english words) you paste.`);
   }
   if (pl.fitsAlone && pl.aloneFaster && pl.estAlone) {
     out.push(`suggestion: it fits on this computer alone and runs faster here (about ${tpsRange(pl.estAlone.tps)} tok/s): pick “here”, or “apart” to answer several chats at once.`);

@@ -34,6 +34,15 @@ gecikmesi yakına yazılmaz. Aktivasyon f32 ve iki yönlü
 Sonuç: eşit hızlı cihazlar arasında paylaşmak zaman kazandırmaz (toplam akan bayt aynı), yalnızca
 *daha hızlı* cihaza taşınan bayt kazandırır ve her işçi bir "hop" bedeli ekler.
 
+**Ölçümün sağlaması (1.1.2027)**: araya giren vekil her baytı damgaladı, yani ağın payı hesabın
+payından ayrıldı. 20 ms'de token başına 23,8 (Qwen3 0.6B) ve 25,4 ms (1.7B), 60 ms'de 64,5 ve 64,8 ms:
+1,1 doğru, değişmedi. Toplam süreye bakarak ölçmek yanıltır: düşük güçteki Mac beklerken dinlenip
+daha hızlı hesaplıyor (0.6B'de 31 ms yerine 24 ms), ağ olduğundan ucuz görünüyor.
+
+**Yazıyı okurken** (`readSeconds`, 1.1.2027): her işçi için `2 × token × hidden × 4 B / ağ + ⌈token/512⌉ × rtt`.
+1 262 token'da ölçülen 12,8 ve 22,7 MB (hidden 1024 ve 2048); 5 MB/s sınırı 1,9 ve 2,8 s ekledi, formül
+2,0 ve 3,9 s der (üst uç). Plan, ölçülmüş bağlantıda 1 000 token başına 2 s'yi geçince bunu yazar.
+
 **Yükleme süresi**: `5 s + işçi_baytları / ağ + yerel_baytlar / 300 MB/s`.
 
 **Uzmanlar karışımı (MoE, 10.11.2026)**: `SimModel.activeShare` = bir token'ın okuduğu ağırlık payı

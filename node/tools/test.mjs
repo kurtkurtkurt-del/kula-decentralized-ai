@@ -39,6 +39,8 @@ function main() {
     // heavy is the brain's long simulations: on GitHub's node 20 runner godseye-bench.test.ts took
     // more than 120 s as a whole (15.11.2026), so heavy gets 5 minutes; light keeps 2
     const timeout = name === 'heavy' ? 300000 : 120000;
+    // --test-force-exit may cut the end of a file's report, so the count can come out a few lower from
+    // run to run (1.1.2027: 1543, then 1517); a failure in the cut part still ends with exit 1 (tried)
     const r = spawnSync(process.execPath, ['--import', 'tsx', '--test', '--test-force-exit', `--test-timeout=${timeout}`, ...list], { stdio: 'inherit', cwd: root });
     const code = r.status ?? 1;
     results.push({ name, n: list.length, code, ms: Date.now() - t });

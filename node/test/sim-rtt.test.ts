@@ -15,7 +15,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { estimateSplit, planShares, RPC_ROUND_TRIPS, ACT_BYTES, MB, type SimDevice, type SimModel } from '../src/sim.ts';
-import { planSplit, simModel, type Peer } from '../src/planner.ts';
+import { explainPlan, planSplit, readSeconds, simModel, type Peer } from '../src/planner.ts';
 import { netOf } from '../src/link.ts';
 
 const q06: SimModel = { id: 'qwen3-0.6b-q8', fileMb: 639446688 / MB, layers: 28, hidden: 1024, vocab: 151936, bytesPerParam: 1, kvMbPer1k: 56 };
@@ -83,4 +83,36 @@ test('the planner gives each measured worker its own link; an unmeasured one get
   // planShares on its own keeps working with a single net (the phone's side calls it so)
   const p = planShares({ model: q06, ctx: 2048, local: { id: 'me', capMb: 4000, bw: 20, eff: 0.6 }, workers: [{ id: 'w', capMb: 4000, bw: 68, eff: 0.3 }], net: { mbps: 30, rttMs: 3 }, share: true });
   assert.ok(p.est.tps > 0);
+});
+
+test('reading a text: the bytes and the wait measured on 1.1.2027 (1 262 tokens, one worker)', () => {
+  const secs = (hidden: number, mbps: number) => readSeconds(hidden, [{ mbps, rttMs: 0 }], 1262);
+  // what crossed: 12.8 and 22.7 MB measured; the formula leaves out the small change, never over
+  for (const [hidden, mb] of [[1024, 12.8], [2048, 22.7]] as const) {
+    const got = (secs(hidden, 1) * 1e6) / MB;
+    assert.ok(got < mb && got > mb * 0.7, `${hidden}: ${got} of ${mb} MB`);
+  }
+  // what a 5 MB/s (5.24e6 B/s) cap added: 1.86 s and 2.83 s over the mean of the two uncapped reads
+  for (const [hidden, s] of [[1024, 1.86], [2048, 2.83]] as const) {
+    const got = secs(hidden, 5.24);
+    assert.ok(got >= s && got < s * 1.5, `${hidden}: ${got} s, measured ${s}`);
+  }
+  // one more worker is one more crossing; the delay counts once per batch of 512
+  const one = { mbps: 10, rttMs: 100 };
+  assert.ok(Math.abs(readSeconds(2048, [one, one]) - 2 * readSeconds(2048, [one])) < 1e-9);
+  assert.ok(Math.abs(readSeconds(2048, [one]) - readSeconds(2048, [{ ...one, rttMs: 0 }]) - 0.2) < 1e-9);
+});
+
+test('the plan says the wait for a long text on a slow measured link, and only there', () => {
+  const big: SimModel = { id: 'big', fileMb: 5000, layers: 32, hidden: 4096, vocab: 150000, bytesPerParam: 0.55, kvMbPer1k: 60 };
+  const said = (link: unknown) => {
+    const peer = { id: 'p', name: 'Ada', host: '10.0.0.2', port: 1, secret: '', kind: 'pc', ram: 8000, bw: 60, ...(link ? { link } : {}) } as unknown as Peer;
+    const pl = planSplit({ model: big, ctx: 2048, localFreeMb: 4000, localBw: 60, peers: [peer], share: true });
+    return { pl, line: explainPlan(pl, 'big').find((l) => /a long text waits/.test(l)) };
+  };
+  const slow = said({ mbps: 2, rttMs: 40, at: 1 });
+  assert.equal(slow.pl.used.length, 1);
+  assert.match(slow.line ?? '', /about 16 s more for every 1,000 tokens/);
+  assert.equal(said({ mbps: 50, rttMs: 3, at: 1 }).line, undefined);
+  assert.equal(said(null).line, undefined, 'a link nobody measured gets no number');
 });
