@@ -29,3 +29,8 @@ test('the brain panel wraps peer names and model names', () => {
 test('the feed line grid lets its text track shrink below min-content', () => {
   assert.match(rulesFor('.bf'), /grid-template-columns:\s*56px auto minmax\(0,\s*1fr\)/);
 });
+
+test('the thinking box in an answer keeps its own height: the message box\'s "think first" switch is styled apart', () => {
+  assert.doesNotMatch(rulesFor('.think'), /(^|;)\s*(height|white-space|flex)\s*:/);
+  assert.match(rulesFor('button.think'), /height:\s*30px/);
+});

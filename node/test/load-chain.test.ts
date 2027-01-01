@@ -703,6 +703,7 @@ test('the wait for a device ends: it stays away, or the person stops it; then it
     const waiting = assert.rejects((engine as any).recoverSplit((engine as any).loaded), why);
     for (let i = 0; i < 50 && !(engine as any).waitingFor; i++) await new Promise((ok) => setTimeout(ok, 50));
     await assert.rejects(engine.chat([{ role: 'user', content: 'hi' }], () => {}), /waiting for away to come back/);
+    assert.equal(engine.status().waitingFor, 'away');
     await engine.unload();
     await a.gateUp();
     await waiting;

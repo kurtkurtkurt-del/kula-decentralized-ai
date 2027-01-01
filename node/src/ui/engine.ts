@@ -303,6 +303,7 @@ export interface Status {
   check: LoadCheck | null;                     // the loaded model's test question (D3); null: none asked yet
   preflight: PreflightView | null;             // the last split preflight (D1, D4); null: none since start
   asks: LoadAsk | null;                        // a load nobody's dialog was waiting for needs a yes; null: none
+  waitingFor: string | null;                   // the device a split cannot do without and waits for (comesBack); null: none
 }
 // A load that did not come from the page's own load button (a brain card, a split that lost a
 // device) and was refused because a decision needs the person's yes: the request, for the page to
@@ -1923,6 +1924,7 @@ export class Engine {
       check: this.check ? { ...this.check } : null,
       preflight: this.lastPreflight ? structuredClone(this.lastPreflight) : null,
       asks: this.asks ? structuredClone(this.asks) : null,
+      waitingFor: this.waitingFor,
     };
   }
 

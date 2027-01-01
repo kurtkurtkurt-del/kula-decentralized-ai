@@ -1291,6 +1291,12 @@ function whereText() {
     box.append(el('b', '', l.model.name), ` on ${names} · ${l.mode === 'phone' ? 'one device' : l.mode}`);
     return;
   }
+  // the model is not gone: its split waits for a device that dropped out (engine.ts comesBack)
+  if (st?.waitingFor) {
+    dot.classList.add('busy');
+    box.append('waiting for ', el('b', '', st.waitingFor));
+    return;
+  }
   $('where').classList.add('nomodel');
   box.append(el('span', 'where-pre', 'no model yet · '), el('b', '', 'start a chat'));
 }
