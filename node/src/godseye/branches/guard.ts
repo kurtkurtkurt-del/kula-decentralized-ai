@@ -40,6 +40,7 @@
 //     done                       0 .. 1 000 000 000      0
 //     layers                     0 .. 10 000             0
 //     params_b                   0 .. 10 000 (billion)   null
+//     a model's score            0 .. 100                null (never clamped: it is a judgement, not a count)
 //     paired                     0 .. 1 000 000          null
 //     count                      0 .. 1 000 000 000      null where allowed, else 0
 //     parts                      0 .. 100 000           0
@@ -556,6 +557,14 @@ function workOf(raw: unknown): EyeWork {
   };
 }
 
+// a model's marks in kula's own questions: whole numbers, right never over of, else unknown
+function examOf(raw: unknown): { right: number; of: number } | null {
+  if (!isObj(raw)) return null;
+  const { right, of } = raw as { right?: unknown; of?: unknown };
+  return Number.isInteger(right) && Number.isInteger(of) && (of as number) >= 1 && (of as number) <= 1000 && (right as number) >= 0 && (right as number) <= (of as number)
+    ? { right: right as number, of: of as number } : null;
+}
+
 function modelsOf(raw: unknown): EyeModel[] {
   const seen = new Set<string>();
   const out: EyeModel[] = [];
@@ -576,6 +585,8 @@ function modelsOf(raw: unknown): EyeModel[] {
       needMb: capped(m.needMb, 0, MB_MAX) ?? 0,
       ...(m.active_b !== undefined ? { active_b: capped(m.active_b, 0, PARAMS_MAX) } : {}),
       ...(m.vision !== undefined ? { vision: bool2(m.vision) } : {}),
+      ...(m.score !== undefined ? { score: num(m.score, 0, 100) } : {}),
+      ...(m.exam !== undefined ? { exam: examOf(m.exam) } : {}),
     });
   }
   return out;

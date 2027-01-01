@@ -236,6 +236,13 @@ export const SCORE: Record<string, number> = {
   'llama3.2-1b-q4': 13, 'gemma3-1b-q4': 13, 'qwen3-0.6b-q8': 11, 'smolvlm-500m-q8': 6,
 };
 
+// What the models answered right in kula's own 30 questions (npm run exam, half turkish, checked by
+// program): a Mac M1, llama.cpp b11157, thinking off, one run each, 31.12.2026. A gap of two or three is noise.
+export const EXAM: Record<string, { right: number; of: number }> = {
+  'qwen3.5-4b': { right: 26, of: 30 }, 'qwen3-1.7b-q8': { right: 23, of: 30 }, 'qwen3.5-2b': { right: 21, of: 30 },
+  'qwen3-0.6b-q8': { right: 20, of: 30 }, 'qwen3.5-0.8b': { right: 17, of: 30 },
+};
+
 export function lineupView(hereFreeMb: number, hereTotalMb: number): LineupView {
   const makers = LINEUP.map((k) => ({
     id: k.id, name: k.name, by: k.by, blurb: k.blurb,

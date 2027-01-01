@@ -1,11 +1,11 @@
 // 10 models and device care: which model on which device, what is held where, what is on offer.
 // It only suggests; a tap asks kula's engine to load or fetch, it never does either. Cards:
-//   pick     nothing loaded: the biggest model that runs whole somewhere (unless the planner already
+//   pick     nothing loaded: the best model that runs whole somewhere (unless the planner already
 //            has a card for it)
-//   bigger   loaded: a model at least BIGGER × the loaded one's memory fits every place it runs on
+//   bigger   loaded: a clearly better model (stepUp) fits every place it runs on
 //   tight    loaded: memory dropped since it loaded and it no longer fits a place it runs on
 //            (needs more than the share kula would give it now): a smaller one, or unload
-//   fetch    a catalog model at least BIGGER × the biggest one here fits this computer and is not
+//   fetch    a catalog model clearly better than the best one here fits this computer and is not
 //            here yet
 //   vision   photos came that nothing here could see: fetch the smallest model that sees photos
 //   loop     kula stopped an answer of the loaded model because it kept writing the same lines
@@ -13,6 +13,9 @@
 //            none does (19.11.2026)
 //   circling the answer being written now goes in circles while thinking (ui/ruminate.ts,
 //            work.answering): a weight-3 warning with a stop, any mode, live (not held by Steady)
+// Better (1.1.2027, until then: bigger): the model's score from public tests, kula's own questions
+// where two near scores both sat them, and not too slow to talk to. Without scores (the phone's look,
+// the person's own files) size still decides, as before.
 // Places, fits and speeds are decide.ts's; a device limits or trust says no to is never suggested.
 // Each card holds SHOW looks before it shows and goes HIDE looks after, with SLACK to stay.
 // Notes: when photos last came, and when one could not be seen (the engine's counts restart with it).
@@ -35,8 +38,52 @@ const sane = (x: unknown): Notes => {
 };
 
 const bySize = (a: EyeModel, b: EyeModel) => b.needMb - a.needMb;
+
+export const SCORE_SLACK = 5;       // the scores are a reading with about ±5: less apart is no difference
+export const NEAR = 2 * SCORE_SLACK;   // two scores this close may be the other way round: the exam may say so
+export const EXAM_GAP = 3;          // …when it is at least this many questions apart
+export const SLOW = 4;              // tok/s, about 3 words a second: under it the words come slower than most people read
+const scored = (m: EyeModel): m is EyeModel & { score: number } => typeof m.score === 'number';
+
+/** best first: the score, then the size. A model with no score (the person's own file) counts as
+ *  the best scored one not bigger than it; with no score anywhere this is the order by size */
+export function ranked(models: EyeModel[]): EyeModel[] {
+  const known = models.filter(scored);
+  const of = (m: EyeModel) => (scored(m) ? m.score : Math.max(-1, ...known.filter((k) => k.needMb <= m.needMb).map((k) => k.score)));
+  return models.map((m) => ({ m, q: of(m) })).sort((a, b) => b.q - a.q || bySize(a.m, b.m)).map((x) => x.m);
+}
+
+/** the one to offer out of a best-first list: the quick ones first (one known to be SLOW only when
+ *  nothing else is there), then the top one, unless a near score did clearly better in kula's own questions */
+export function bestOf(list: EyeModel[], tps: (m: EyeModel) => number | null): EyeModel | null {
+  const quick = list.filter((m) => (tps(m) ?? SLOW) >= SLOW);
+  const from = quick.length ? quick : list;
+  const top = from[0] ?? null;
+  if (!top || !scored(top) || !top.exam) return top;
+  const rate = (m: EyeModel) => (m.exam ? m.exam.right / m.exam.of : 0);
+  const rival = from.filter((m) => scored(m) && !!m.exam && m.exam.of === top.exam!.of && m.score >= top.score - NEAR && m.exam.right >= top.exam!.right + EXAM_GAP)
+    .sort((a, b) => rate(b) - rate(a))[0];
+  return rival ?? top;
+}
+
+/** is m clearly better than cur: both scored, more than the scores' slack apart and not behind in
+ *  kula's own questions; else, as before, BIGGER × its memory */
+export function stepUp(cur: EyeModel, m: EyeModel): boolean {
+  if (!scored(cur) || !scored(m)) return m.needMb >= cur.needMb * BIGGER;
+  if (cur.exam && m.exam && m.exam.of === cur.exam.of && m.exam.right <= cur.exam.right) return false;
+  return m.score > cur.score + SCORE_SLACK;
+}
+
+/** what a model is judged by, in words */
+const judged = (m: EyeModel) => (scored(m) ? `${m.score} of 100 in kula's reading of public tests${m.exam ? `, ${m.exam.right} of ${m.exam.of} in kula's own questions` : '; kula has not tried it itself'}` : null);
 /** a load on this computer of a model not here downloads it first (kula's engine): say so and how big */
 const fetchedFirst = (m: EyeModel, seats: Seat[]) => (!m.here && seats.some((x) => x.local) ? `it is fetched first (${gb1(m.size / 1048576)})` : null);
+
+/** a model's speed where it would run: its slowest known place (null: none known) */
+const slowest = (seats: Seat[], m: EyeModel): number | null => {
+  const known = seats.map((x) => tpsOn(x, m)).filter((x): x is number => x != null);
+  return known.length ? Math.min(...known) : null;
+};
 
 /** circling (ui/ruminate.ts, work.answering): the answer being written now goes in circles while it
  *  thinks. Any mode (a split too), on the first look that says so, gone on the first that does not;
@@ -82,18 +129,19 @@ export function create(ctx: BranchCtx): Branch {
     const seesNow = !!L && !!(modelOf(s, L.model.id) ?? modelOf(s, L.model.file))?.vision;
     const models = seesNow ? all : all.filter((m) => !m.vision);
     const host = fl.seats.find((x) => x.local) ?? null;
+    const order = ranked(models);
 
     if (!L && !s.work.loading) {
-      // pick: the biggest model that runs whole somewhere
-      const m = models.find((x) => alone(fl, x, slack));
+      // pick: the best model that runs whole somewhere
+      const m = bestOf(order.filter((x) => alone(fl, x, slack)), (x) => alone(fl, x, slack)?.tps ?? null);
       const p = m ? alone(fl, m, slack) : null;
       const planner = ctx.peek('planner')?.suggestions ?? [];
       const tail = cardId('', m?.id ?? '');   // ":<model id>", how the planner's card ids end
       if (m && p && !planner.some((c) => c.id.endsWith(tail))) {
         out.push({
           id: cardId('models', 'pick', m.id), kind: 'suggest', weight: 2, action: p.action, label: 'load',
-          title: `${m.name} is the biggest model that fits ${p.seats[0].local ? seatName(s, p.seats[0]) : p.seats[0].name}`,
-          why: `it needs about ${gb1(m.needMb)} of the ${gb1(p.seats[0].capMb)} there, ${tpsWord(p.tps)}.${m.catalog && !m.here && p.seats[0].local ? ' it is fetched first.' : ''}`,
+          title: `${m.name} is the ${scored(m) ? 'best' : 'biggest'} model that fits ${p.seats[0].local ? seatName(s, p.seats[0]) : p.seats[0].name}`,
+          why: `it needs about ${gb1(m.needMb)} of the ${gb1(p.seats[0].capMb)} there, ${tpsWord(p.tps)}.${judged(m) ? ` ${judged(m)}.` : ''}${m.catalog && !m.here && p.seats[0].local ? ' it is fetched first.' : ''}`,
         });
       }
     }
@@ -103,8 +151,8 @@ export function create(ctx: BranchCtx): Branch {
       const seats = seatsNow(s, fl);
       if (cur && seats?.length) {
         const fits = (m: EyeModel) => seats.every((x) => (L.mode === 'apart' ? canApart(x, m, slack) : canAlone(x, m, slack)));
-        // bigger: fits every place it runs on
-        const big = models.find((m) => m.id !== cur.id && m.needMb >= cur.needMb * BIGGER && fits(m));
+        // bigger: a step up that fits every place it runs on
+        const big = bestOf(order.filter((m) => m.id !== cur.id && stepUp(cur, m) && fits(m)), (m) => slowest(seats, m));
         if (big) {
           const fetch = fetchedFirst(big, seats);
           const t0 = seats.map((x) => tpsOn(x, cur)), t1 = seats.map((x) => tpsOn(x, big));
@@ -113,7 +161,7 @@ export function create(ctx: BranchCtx): Branch {
             id: cardId('models', 'bigger', big.id), kind: 'suggest', weight: 1, label: 'load',
             action: loadAction(big, L.mode as Place['mode'], seats),
             title: `${big.name} fits where ${cur.name} runs now`,
-            why: `it needs about ${gb1(big.needMb)} (${cur.name} ${gb1(cur.needMb)}); ${seats.map((x) => `${seatName(s, x)} offers ${gb1(x.capMb)}`).join(', ')}. a bigger model usually answers better.${slower}${fetch ? ` ${fetch}.` : ''}`,
+            why: `it needs about ${gb1(big.needMb)} (${cur.name} ${gb1(cur.needMb)}); ${seats.map((x) => `${seatName(s, x)} offers ${gb1(x.capMb)}`).join(', ')}. ${scored(cur) && scored(big) ? `it should answer better: ${judged(big)}; ${cur.name} ${judged(cur)}` : 'a bigger model usually answers better'}.${slower}${fetch ? ` ${fetch}.` : ''}`,
           });
         }
       }
@@ -150,7 +198,8 @@ export function create(ctx: BranchCtx): Branch {
           const fitsAll = (m: EyeModel) => m.needMb < cur.needMb && m.needMb > 0 && seatsAll.every((y) => (L.mode === 'apart' ? canApart(y, m) : canAlone(y, m)));
           // on this computer, one already here first: the fix for a memory warning is not a download
           const local = seatsAll.some((y) => y.local);
-          const smaller = (local ? models.find((m) => m.here && fitsAll(m)) : undefined) ?? models.find(fitsAll);
+          const speed = (m: EyeModel) => slowest(seatsAll, m);
+          const smaller = (local ? bestOf(order.filter((m) => m.here && fitsAll(m)), speed) : null) ?? bestOf(order.filter(fitsAll), speed);
           const fetch = smaller ? fetchedFirst(smaller, seatsAll) : null;
           const act: SuggestAction = smaller ? loadAction(smaller, L.mode as Place['mode'], seatsAll) : { do: 'unload' };
           out.push({
@@ -162,16 +211,17 @@ export function create(ctx: BranchCtx): Branch {
       }
     }
 
-    // fetch: a catalog model clearly bigger than anything here that fits this computer
+    // fetch: a catalog model clearly better than anything here that fits this computer
     if (host && !s.work.loading) {
-      const hereBest = models.find((m) => m.here && canAlone(host, m, slack));
-      const want = models.find((m) => m.catalog && !m.here && canAlone(host, m, slack) && m.needMb >= (hereBest?.needMb ?? 0) * BIGGER);
+      const speed = (m: EyeModel) => tpsOn(host, m);
+      const hereBest = bestOf(order.filter((m) => m.here && canAlone(host, m, slack)), speed);
+      const want = bestOf(order.filter((m) => m.catalog && !m.here && canAlone(host, m, slack) && (!hereBest || stepUp(hereBest, m))), speed);
       const picked = out.some((c) => c.action?.do === 'load' && c.action.model === want?.id);
       if (want && !picked) {
         out.push({
           id: cardId('models', 'fetch', want.id), kind: 'suggest', weight: 1, action: { do: 'fetch', model: want.id }, label: 'fetch',
           title: `${want.name} would fit ${seatName(s, host)} and is not here yet`,
-          why: `it needs about ${gb1(want.needMb)} of the ${gb1(host.capMb)} free here${hereBest ? `; the biggest here is ${hereBest.name} (${gb1(hereBest.needMb)})` : '; no model that fits is here'}. fetching takes ${gb1(want.size / 1048576)} of disk and checks its sha256.`,
+          why: `it needs about ${gb1(want.needMb)} of the ${gb1(host.capMb)} free here${hereBest ? `; the ${scored(hereBest) ? 'best' : 'biggest'} here is ${hereBest.name} (${gb1(hereBest.needMb)})` : '; no model that fits is here'}.${judged(want) ? ` ${judged(want)}.` : ''} fetching takes ${gb1(want.size / 1048576)} of disk and checks its sha256.`,
         });
       }
     }
@@ -227,9 +277,9 @@ export function create(ctx: BranchCtx): Branch {
       const L = s?.work.loaded;
       const rows: [string, string][] = [['held now', held.length ? held.map((d) => `${d.name}: ${d.holds}`).join(' · ') : 'no device holds a model']];
       if (s && f) {
-        // per place: the biggest model it runs whole
+        // per place: the best model it runs whole
         for (const x of f.seats) {
-          const m = [...models].sort(bySize).find((y) => canAlone(x, y));
+          const m = bestOf(ranked(models.filter((y) => canAlone(x, y))), (y) => tpsOn(x, y));
           rows.push([seatName(s, x), m ? `${m.name} · ${gb1(m.needMb)} of ${gb1(x.capMb)} · ${tpsWord(tpsOn(x, m))}` : `no model fits ${gb1(x.capMb)}`]);
         }
         if (L && heldHere(s)) rows.push(['here now', `${L.model.name} holds about ${gb1(heldHere(s))} of this computer's memory`]);

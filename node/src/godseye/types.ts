@@ -170,6 +170,8 @@ export interface EyeModel {
   needMb: number;                  // what running it whole takes at 4k context
   active_b?: number | null;        // a mixture of experts: the parameters one token reads
   vision?: boolean;                // it sees photos (an image encoder in the catalog)
+  score?: number | null;           // how capable, out of 100: kula's reading of public tests (lineup.ts SCORE); absent: not known
+  exam?: { right: number; of: number } | null;   // kula's own questions (npm run exam), thinking off; absent: never sat them
 }
 
 export interface EyeProject {

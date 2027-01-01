@@ -2,6 +2,7 @@
 // projects turned into god's eye's own snapshot shape. Plain data, copied; nothing of the engine
 // leaks through, so the eye can later move into a program of its own and get the same snapshot
 // over a pipe.
+import { EXAM, SCORE } from './lineup.js';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -366,7 +367,7 @@ export function kulaSnapshot(engine: Engine, projects: ProjectRunner, now = Date
     host: { name: hostLabel(), freeMb, diskFreeMb, ledger: hostLedger(), gate: hostGate(now), ...anchorOf(engine) },
     devices: rows.map((p) => deviceOf(p, engine.trustOf(p.id))),
     work: { loaded, loading: st.loading, chatting: st.chatting, plan: st.plan, decisions: st.decisions, llama: st.llama, photos: engine.photos(), loops: engine.loops?.(), answering: engine.answering?.() },
-    models: engine.models().map((m) => ({ id: m.id, name: m.name, file: m.file, size: m.size, quant: m.quant, params_b: m.params_b, catalog: m.catalog, here: m.here, needMb: m.needMb, active_b: m.active_b, vision: m.vision })),
+    models: engine.models().map((m) => ({ id: m.id, name: m.name, file: m.file, size: m.size, quant: m.quant, params_b: m.params_b, catalog: m.catalog, here: m.here, needMb: m.needMb, active_b: m.active_b, vision: m.vision, ...(SCORE[m.id] !== undefined ? { score: SCORE[m.id] } : {}), ...(EXAM[m.id] ? { exam: EXAM[m.id] } : {}) })),
     projects: projects.list().map((p) => ({ id: p.id, title: p.title, request: p.request, start: p.start, end: p.end, state: p.state, mode: p.mode, model: p.model, peers: p.peers.map(idOf), parts: p.parts, done: p.done, line: p.line, error: p.error })),
   });
 }

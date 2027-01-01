@@ -267,3 +267,64 @@ test('a photo model is no step up for a chat model, however big; in place of ano
   for (let i = 0; i < 4; i++) b.look(snap({ models: [eyeSmall, eye], work: on(eyeSmall) }));
   assert.ok(b.card('models:bigger:eye'), 'the test itself can see a bigger card');
 });
+
+// ---- better, not bigger (B2, 1.1.2027). The rows are the real catalog's: size, score (lineup.ts
+// SCORE) and kula's own questions (EXAM, 31.12.2026).
+const { SCORE, EXAM } = await import('../src/ui/lineup.ts');
+const real = (id: string, needMb: number, o: Record<string, unknown> = {}) => model({ id, name: id, file: `${id}.gguf`, needMb, size: needMb * 0.8 * 1048576, here: false, score: SCORE[id], ...(EXAM[id] ? { exam: EXAM[id] } : {}), ...o });
+const byId = (ms: any[], o: { tps?: Record<string, number> } = {}) => models.bestOf(models.ranked(ms), (m: any) => o.tps?.[m.id] ?? null)?.id;
+const biggest = (ms: any[]) => [...ms].sort((a, b) => b.needMb - a.needMb)[0].id;
+
+test('the old choice and the new one side by side: where they differ, the new one scores higher or did better in kula’s own questions', () => {
+  const rooms: [string, any[], string, string][] = [
+    // what fits, the old choice (the biggest), the new one
+    ['2.6 GB', [real('qwen3-1.7b-q8', 2500), real('qwen3.5-2b', 2000), real('qwen3.5-0.8b', 1000), real('qwen3-0.6b-q8', 1200)], 'qwen3-1.7b-q8', 'qwen3.5-2b'],
+    ['5.5 GB', [real('mistral-7b-v0.3', 5300), real('llama3.1-8b', 5400), real('qwen3.5-4b', 3600), real('qwen3-4b-q4', 3300)], 'llama3.1-8b', 'qwen3.5-4b'],
+    ['1.3 GB', [real('qwen3-0.6b-q8', 1100), real('qwen3.5-0.8b', 1150), real('llama3.2-1b-q4', 1250)], 'llama3.2-1b-q4', 'qwen3-0.6b-q8'],
+  ];
+  for (const [room, ms, was, now] of rooms) {
+    assert.equal(biggest(ms), was, room);
+    assert.equal(byId(ms), now, room);
+  }
+  // 0.8B and 0.6B: near scores (16, 11), 17 against 20 right; the questions decide
+  assert.ok(EXAM['qwen3-0.6b-q8'].right >= EXAM['qwen3.5-0.8b'].right + models.EXAM_GAP);
+  // 2B and 1.7B: 21 against 23 is noise, the score stays
+  assert.ok(EXAM['qwen3-1.7b-q8'].right - EXAM['qwen3.5-2b'].right < models.EXAM_GAP);
+});
+
+test('a model known to crawl is offered only when nothing quicker fits; an unknown speed is not held against one', () => {
+  const ms = [real('qwen3.5-9b', 7000), real('qwen3.5-4b', 3600)];
+  assert.equal(byId(ms, { tps: { 'qwen3.5-9b': 2.5, 'qwen3.5-4b': 8 } }), 'qwen3.5-4b');
+  assert.equal(byId(ms, { tps: { 'qwen3.5-9b': 2.5, 'qwen3.5-4b': 1 } }), 'qwen3.5-9b');
+  assert.equal(byId(ms), 'qwen3.5-9b');
+});
+
+test('without scores the order is the size, as before; a file of one’s own stands beside the scored ones by its size', () => {
+  const plain = [model({ id: 'a', needMb: 10 }), model({ id: 'b', needMb: 30 }), model({ id: 'c', needMb: 20 })];
+  assert.deepEqual(models.ranked(plain).map((m: any) => m.id), ['b', 'c', 'a']);
+  const own = model({ id: 'own', needMb: 3000, catalog: false });
+  assert.deepEqual(models.ranked([real('qwen3.5-0.8b', 1000), own, real('qwen3.5-4b', 3600), real('qwen3.5-2b', 2000)]).map((m: any) => m.id), ['qwen3.5-4b', 'own', 'qwen3.5-2b', 'qwen3.5-0.8b']);
+});
+
+test('a step up: a smaller model can be one, a bigger one that did no better is none', () => {
+  const r = (id: string, mb: number) => real(id, mb);
+  assert.equal(models.stepUp(r('llama3.1-8b', 5400), r('qwen3.5-4b', 3600)), true);
+  assert.equal(models.stepUp(r('qwen3.5-4b', 3600), r('llama3.1-8b', 5400)), false);
+  // 34 against 25, but 21 right against 23
+  assert.equal(models.stepUp(r('qwen3-1.7b-q8', 2500), r('qwen3.5-2b', 2000)), false);
+  assert.equal(models.stepUp(model({ needMb: 1000 }), model({ needMb: 1300 })), true);
+  assert.equal(models.stepUp(model({ needMb: 1000 }), model({ needMb: 1200 })), false);
+});
+
+test('the cards say what a model is judged by, and that kula has not tried it when it has not', () => {
+  const four = real('qwen3.5-4b', 3600), eight = real('llama3.1-8b', 5400);
+  const { look, card } = branch();
+  for (let i = 0; i < 4; i++) look(snap({ host: { name: 'mac', freeMb: 9000 }, models: [four, eight] }));
+  const pick = card('models:pick:qwen3.5-4b');
+  assert.ok(pick, 'no pick card for the 4B');
+  assert.match(pick.title, /best model that fits/);
+  assert.match(pick.why, /47 of 100 in kula's reading of public tests, 26 of 30 in kula's own questions/);
+  const two = branch();
+  for (let i = 0; i < 4; i++) two.look(snap({ host: { name: 'mac', freeMb: 9000 }, models: [eight] }));
+  assert.match(two.card('models:pick:llama3.1-8b').why, /kula has not tried it itself/);
+});
