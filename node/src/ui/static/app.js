@@ -3720,7 +3720,7 @@ const VIEWS = {
     const P = {
       phone: 'one device runs the whole model; this computer only carries the words.',
       apart: 'every ticked device runs its own copy; each prompt goes to the fastest free one.',
-      split: 'this computer always keeps the first and the last layers. every ticked device takes some of the rest.',
+      split: 'this computer always takes part. every ticked device holds some of the layers.',
     };
     const out = [q(Q[mode] ?? 'which devices?')];
     if (model) out.push(para(model.name, 'wiz-name'));
@@ -3739,6 +3739,8 @@ const VIEWS = {
       for (const t of check.warn) w.appendChild(el('li', '', t));
       out.push(w);
     }
+    const readers = wiz.readersLine(mode, rows, wizPick);
+    if (readers) out.push(para(readers, 'hint'));
     const go1 = btn(wiz.pickGo(mode, wizPick), 'primary big', () => {
       settings.pick = { ...settings.pick, [mode]: wiz.remember(mode, rows, wizPick) };
       saveSettings();
@@ -3824,6 +3826,8 @@ const VIEWS = {
       out.push(who);
     }
     out.push(para(p.why));
+    const readers = p.mode ? wiz.readersLine(p.mode, whereRowsNow(), p.picked) : null;
+    if (readers) out.push(para(readers, 'hint'));
     if (wizPickChecking) out.push(waiting('checking which devices answer…'));
     out.push(p.mode ? row(btn('load it', 'primary big', () => go({ type: 'go' })), btn('change how it runs', 'pill big', () => go({ type: 'change' })))
       : row(btn('pick another model', 'primary big', () => go({ type: 'back' })), btn('change how it runs', 'pill big', () => go({ type: 'change' }))));

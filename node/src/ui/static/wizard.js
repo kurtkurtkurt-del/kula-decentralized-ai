@@ -307,7 +307,7 @@ export function deviceEntries(peers = []) {
   });
 }
 
-// This computer as an entry: always in a split (it keeps the first and last layers); in apart it
+// This computer as an entry: always in a split (the words go in and come out here); in apart it
 // runs its own copy when llama.cpp is here and the model's file is too.
 export function hereEntry({ mode, model = null, llama = false, freeMb = null } = {}) {
   const why = !llama ? 'not ready to run models yet'
@@ -409,6 +409,17 @@ export function pickBody(mode, picked = []) {
   if (mode === 'phone') return { peers: peers.slice(0, 1), all: true };
   if (mode === 'apart') return { peers, all: true, here: picked.includes('here') };
   return { peers, all: true };
+}
+
+// Who could read the chat, said before the load. Not only a device that runs the whole model: one
+// that holds a part of a split can work the words back out of what it is sent, however deep its
+// part sits (measured 1.1.2027, docs/SECURITY.md "a device in a split can read the chat").
+export function readersLine(mode, rows = [], picked = []) {
+  if (!PICK_MODES.has(mode)) return null;
+  const names = rows.filter((r) => !r.local && picked.includes(r.id)).map((r) => r.name);
+  if (!names.length) return null;
+  const who = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+  return `whoever controls ${who} could read this chat${mode === 'split' ? ', even with only a part of the model on it' : ''}. use devices of people you would show it to.`;
 }
 
 // What the button says.

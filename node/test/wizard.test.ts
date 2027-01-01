@@ -422,6 +422,19 @@ test('devices: plain words before the load when a ticked device does not fit or 
   assert.equal(wiz.pickGo('phone', []), 'pick one');
 });
 
+test('before a load on other devices the page names who could read the chat', () => {
+  const rows = [{ id: 'here', name: 'this computer', local: true }, { id: 'p1', name: 'Ada' }, { id: 'p2', name: 'Bora' }, { id: 'p3', name: 'Cem' }];
+  const one = wiz.readersLine('split', rows, ['here', 'p1'])!;
+  assert.match(one, /whoever controls Ada could read this chat, even with only a part of the model/);
+  assert.doesNotMatch(one, /this computer|Bora/);
+  assert.match(wiz.readersLine('split', rows, ['here', 'p1', 'p2', 'p3'])!, /Ada, Bora and Cem/);
+  assert.match(wiz.readersLine('phone', rows, ['p2'])!, /^whoever controls Bora could read this chat\./);
+  // alone here nobody else can
+  assert.equal(wiz.readersLine('here', rows, ['here']), null);
+  assert.equal(wiz.readersLine('apart', rows, ['here']), null);
+  assert.equal(wiz.readersLine('split', rows, []), null);
+});
+
 // ---------- the old walk, step for step (recorded before the start-a-chat flow was added)
 
 test('old flow: without flow "where" every event moves the walk exactly as before, the new events included', () => {

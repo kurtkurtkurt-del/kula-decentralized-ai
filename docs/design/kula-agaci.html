@@ -74,7 +74,7 @@ section.time h2{font-family:var(--display);font-size:1.1rem;margin:0}
 
 <script>
 // Update here when kula gains a feature: add a box to its branch, set s: ok | field | wip | plan, and v: the version.
-const UPDATED = "31 Aralık 2026";
+const UPDATED = "1 Ocak 2027";
 const BRANCHES = [
   {t:"Yakındaki cihazları bağlama", s:"aynı oda, aynı wi-fi, kablo", boxes:[
     {t:"Telefonu QR ile ekleme", d:"Telefon bilgisayarın QR kodunu okuyup katılır.", s:"ok", v:"0.2"},
@@ -104,6 +104,7 @@ const BRANCHES = [
     {t:"İşlemcili bilgisayarlar split'te", d:"Ekran kartı olmayan Windows/Linux da katılır.", s:"field", v:"0.5.1"},
     {t:"Model internetten taşınmaz", d:"Bölünmüş modelde her bilgisayar parçasını kendi dosyasından yükler; karşıya geçen veri ekranda yazar. Telefon uygulamasında henüz yok.", s:"field", v:"sonraki"},
     {t:"Yüklemeden önce kontrol ve onay", d:"Dosyalar aynı mı, sürüm aynı mı, yol açık mı bakar; indirme, çok veri ya da yavaş yol için önce sorar. Hayır denince çalışan model kalır.", s:"field", v:"sonraki"},
+    {t:"Kim okuyabilir, adıyla", d:"Yüklemeden önce sohbeti okuyabilecek cihazları adıyla yazar. Ölçüldü: modelin yalnız bir parçasını tutan cihaz da yazının çoğunu geri çıkarabiliyor.", s:"ok", v:"sonraki"},
     {t:"Yükleme sonrası deneme sorusu", d:"Model üç kelimeyi tekrar eder; çalışıyor ya da çalışmıyor diye tek satır yazar.", s:"field", v:"sonraki"},
     {t:"Güvenli model indirme", d:"Kaldığı yerden devam, sha256 tutmazsa dosya kullanılmaz.", s:"ok", v:"0.2"},
   ]},

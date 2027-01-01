@@ -76,6 +76,29 @@ Severity: **H** high, **M** medium, **L** low. Status: ✅ fixed, ⚠️ open (a
 
 ## remaining risks
 
+### a device in a split can read the chat (measured 1.1.2027)
+
+A device that holds some layers is sent the model's inner state for every word. The model's file is
+public, so that state can be turned back into the words. Measured on this Mac with Qwen3 0.6B (28
+layers): a linear map learned in about two minutes from 16,000 tokens of public documents, then tried on
+an invented English and Turkish letter (221 tokens) the map had never seen.
+
+| layers the asking computer keeps | the map's first guess is the word | the word is in its first 32 |
+|---|---|---|
+| 2 | 95 % | 100 % |
+| 8 | 53 % | 76 % |
+| 21 | 59 % | 82 % |
+
+Checking those 32 guesses against the state with the model itself gave back 157 of 221 tokens (71 %)
+after 8 layers and 178 (81 %) after 21, where part of the street name, the illness, the salary and the
+job trouble could be read. An attacker with more time can try more guesses per word, so these are low
+marks, not limits.
+
+**Decision:** keeping the first layers on the asking computer is not offered as privacy. It blunts
+the crudest attempt and nothing more, and a promise that does not hold is worse than none. What
+protects a chat is who the devices belong to; the page names the devices that could read it before
+the load (`wizard.js` `readersLine`). Not measured: larger models, other model families.
+
 ### phone ↔ phone
 
 - **v1 open (finding 8).** The phone worker keeps accepting v1 with a `secret` so that old
