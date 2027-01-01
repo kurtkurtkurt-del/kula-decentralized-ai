@@ -1184,6 +1184,8 @@ ul.wiz-steps li::before { content: "› "; color: var(--meta); }
 @container top (max-width: 420px) {
   .where { padding: 6px 8px; gap: 6px; flex-shrink: 0; max-width: 190px; }
   .where.nomodel .dot { display: none; }
+  /* a loaded model's name gives way, or the buttons run out over the brain (1.1.2027) */
+  .where:not(.nomodel) { flex-shrink: 1; min-width: 64px; }
   .devices-btn b:empty { min-width: 0; }
   .top-right { gap: 2px; }
   .top-right .icon { width: 30px; }

@@ -158,3 +158,15 @@ export function chatModelState({ ran = null, status = null, models = [], modelsK
   // 13: nothing is loaded
   return out('idle', `this chat used ${X} ${whereWords(ran)}: it is not loaded.`, [btn('load', 'load it', true)]);
 }
+
+// A split answer that stops in the middle (1.1.2027): while the wi-fi of a device is gone, its
+// connection waits; measured, an answer went on by itself after 5, 20 and 45 s of silence. The
+// page says so instead of standing still without a word. null: nothing to say (not a split, no
+// word written yet: the first one may take long by itself, or only a short pause).
+export const QUIET_MS = 6000;
+export function quietWords(ran, pieces, silentMs) {
+  if (ran?.mode !== 'split' || !(pieces > 0) || !(silentMs >= QUIET_MS)) return null;
+  const names = ran.names ?? [];
+  const who = !names.length ? 'a device' : names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} or ${names.at(-1)}`;
+  return `no new word for ${Math.floor(silentMs / 1000)} s: ${who} may be out of reach. wait a little, the answer usually goes on by itself.`;
+}

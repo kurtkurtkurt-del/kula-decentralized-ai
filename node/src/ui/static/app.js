@@ -695,6 +695,14 @@ function thinkHtml(t) { if (thinkMemo.src !== t) thinkMemo = { src: t, html: ren
 
 // thinking in circles (ruminate.ts, 19.11.2026): a line under the thinking box, outside it so it
 // shows with the box closed, only while it thinks; numbers only, and a stop
+// a split answer standing still (chatmodel.js quietWords): one line at its end, gone with the next word
+function quietLine(wrap) {
+  const t = S.streaming?.quiet ?? null;
+  let p = wrap.querySelector('.quiet-line');
+  if (!t) { p?.remove(); return; }
+  if (!p) { p = el('p', 'hint quiet-line'); wrap.appendChild(p); }
+  p.textContent = t;
+}
 function rumLine(wrap, after) {
   const r = S.streaming?.rum;
   let div = wrap.querySelector(':scope > div.rum');
@@ -724,6 +732,7 @@ function fillBot(wrap, m, i) {
     body.textContent = think;
     if (!S.streaming.thinkFree) body.scrollTop = body.scrollHeight;
     rumLine(wrap, oldThink);
+    quietLine(wrap);
     return;
   }
   wrap.replaceChildren();
@@ -775,6 +784,7 @@ function fillBot(wrap, m, i) {
     ans.appendChild(err);
   }
   wrap.appendChild(ans);
+  if (live) quietLine(wrap);
   if (!live) {
     const meta = el('div', 'meta');
     const x = m.meta || {};
@@ -906,14 +916,21 @@ async function answer(cont = false) {
   setBusy(true);
   renderThread(true);
   const t0 = performance.now();
-  let first = 0, pieces = 0;
+  let first = 0, pieces = 0, lastAt = t0;
+  const ranNow = cm.ranOf(loadedThen);
+  const quiet = setInterval(() => {
+    const t = cm.quietWords(ranNow, pieces, performance.now() - lastAt);
+    if (S.streaming?.ac !== ac || (S.streaming.quiet ?? null) === t) return;
+    S.streaming.quiet = t;
+    paintLive();
+  }, 1000);
   const said = feed('executor', `question sent to ${MODE_WORD[S.status?.loaded?.mode] ? `the ${MODE_WORD[S.status.loaded.mode]} model` : 'the model'}, waiting for the first word…`, { active: true });
   try {
     const asker = msgs[index - 1];
     const think = thinksFirst();
     await postSse('chat', { messages: history, maxTokens: settings.maxTokens, temperature: settings.temperature, ...(think === null ? {} : { think }) }, (ev) => {
       if (typeof ev.reading === 'string') { m.meta = { reading: { by: ev.reading, n: ev.n, tight: !!ev.tight } }; feed('executor', `${ev.reading} reads the photo on this computer${ev.tight ? ' (memory is tight)' : ''}…`); paintLive(); }
-      if (typeof ev.t === 'string') { if (!first) first = performance.now() - t0; pieces++; m.content += ev.t; paintLive(); }
+      if (typeof ev.t === 'string') { if (!first) first = performance.now() - t0; pieces++; lastAt = performance.now(); if (S.streaming?.ac === ac) S.streaming.quiet = null; m.content += ev.t; paintLive(); }
       // thinking in circles (ruminate.ts): the line under the box; the brain's card shows by its next look
       if (ev.rum && typeof ev.rum.words === 'number' && typeof ev.rum.reuse === 'number' && S.streaming?.index === index) {
         if (!S.streaming.rum && !isGuest()) setTimeout(refreshBrain, 6000);
@@ -935,6 +952,7 @@ async function answer(cont = false) {
       m.meta = { ...m.meta, stopped: true, ...(S.streaming?.rum ? { circled: true } : {}), tokens: m.meta.tokens ?? pieces, firstMs: m.meta.firstMs ?? Math.round(first), device: m.meta.device ?? S.status?.loaded?.devices?.[0]?.name, tps: m.meta.tps ?? (pieces ? Math.round((pieces / Math.max(1, ms - first)) * 10000) / 10 : 0) };
     } else m.meta = { error: e.message };
   } finally {
+    clearInterval(quiet);
     if (m.meta.reading) delete m.meta.reading;
     feedDone(said, m.meta.error ? `the answer failed: ${m.meta.error}` : `${m.meta.stopped ? 'stopped' : 'answered'}${m.meta.device ? ` on ${m.meta.device}` : ''}${m.meta.tokens ? ` · ${m.meta.tokens} tokens` : ''}${m.meta.tps ? ` · ${m.meta.tps} tok/s` : ''}`);
     // it went in circles: the brain's card goes by its next look, and the badge with it

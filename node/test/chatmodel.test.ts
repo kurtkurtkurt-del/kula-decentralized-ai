@@ -185,3 +185,13 @@ test('loadBody: the chat\'s model, mode and devices by the route that answers to
   const split = { ...apart, mode: 'split' };
   assert.deepEqual(cm.loadBody(split, [peer('p1', 'pixel')], 4096), { model: QWEN.id, mode: 'split', ctx: 2048, peers: ['p1', 'p2'], all: true });
 });
+
+test('a split answer that stands still says who may be out of reach; nothing else does', () => {
+  const ran = { mode: 'split', names: ['Ada laptop'] };
+  assert.match(cm.quietWords(ran, 40, 12_400)!, /^no new word for 12 s: Ada laptop may be out of reach/);
+  assert.match(cm.quietWords({ mode: 'split', names: ['A', 'B', 'C'] }, 1, 6000)!, /A, B or C may/);
+  assert.equal(cm.quietWords(ran, 40, 5900), null, 'a short pause');
+  assert.equal(cm.quietWords(ran, 0, 60_000), null, 'the first word may take long by itself');
+  assert.equal(cm.quietWords({ mode: 'here', names: [] }, 40, 60_000), null);
+  assert.equal(cm.quietWords(null, 40, 60_000), null);
+});
