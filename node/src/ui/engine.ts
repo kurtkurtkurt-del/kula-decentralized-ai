@@ -328,6 +328,7 @@ export interface EngineOptions {
   ready?: ReadyDeps;                     // tests: getting llama.cpp without the network
   identity?: GateIdentity;
   probeMs?: number;
+  comeBackMs?: number;                   // how long a split waits for a device it cannot do without (COME_BACK_MS)
   log?: (s: string) => void;
   // tests: a fake llama-server for 'here' (told the image encoder too, for a vision model)
   startBackend?: StartBackend;
@@ -539,6 +540,8 @@ export const viaWords = (via: Via, where?: string | null): string => (via === 'c
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export const UNPLUGGED = 'unplugged: plug the cable in';
+/** how long a split that does not fit without a device waits for it to come back */
+export const COME_BACK_MS = 45_000;
 const NOT_INSTALLED = 'kula is not installed on this phone: install the kula app on it first.';
 
 const HOST_PORT = /^(\[[^\]]+\]|[A-Za-z0-9.-]+):(\d{1,5})$/;
@@ -594,6 +597,8 @@ export class Engine {
   private peeks = new Map<string, { at: number; peek: GatePeek }>();
   // this computer's qr (kula-host v1): its one-time code, until when, and who paired with it
   // what the model was loaded with last: a split that lost a device loads again from it, without that device
+  private unloads = 0;                    // unloads somebody asked for (not the engine's own steps)
+  private waitingFor: string | null = null;   // the device a split that needs it is waiting for (comesBack)
   private lastLoad: Parameters<Engine['load']>[0] | null = null;
   // what an answer teaches (learn.ts): the loaded model's shape, this computer's memory speed, the split's key
   private localBw: number | null = null;
@@ -2635,7 +2640,7 @@ export class Engine {
       }
       letGo = true;
       this.check = null;
-      await this.unload(true);
+      await this.unload(true, true);
       if (reached.length) plan.push(`reached ${reached.join(', ')}.`);
       say({ phase: 'probe', line: peers.length ? `looking for ${peers.map((p) => p.name).join(', ')}` : 'starting here' });
       const lastPct = new Map<string, number>();
@@ -2755,7 +2760,10 @@ export class Engine {
     }
   }
 
-  async unload(quiet = false): Promise<void> {
+  // `own`: the engine's own step inside a load or a recovery; any other unload is somebody's wish and
+  // ends a wait for a device (comesBack)
+  async unload(quiet = false, own = false): Promise<void> {
+    if (!own) this.unloads++;
     for (const c of this.chats) c.abort();
     const c = this.cluster;
     const was = this.loaded;
@@ -2780,6 +2788,7 @@ export class Engine {
   // `onCircle` (ruminate.ts): told when the thinking starts going in circles, and at each check
   // after that while it still thinks; numbers only. The reply says `circled` when it did.
   async chat(messages: Message[], onToken: (t: string) => void, o: { retried?: boolean; maxTokens?: number; temperature?: number; think?: boolean; signal?: AbortSignal; use?: Use; photos?: string[]; onReading?: (r: { by: string; n: number; tight: boolean }) => void; onCircle?: (r: CircleState) => void } = {}): Promise<Reply & { stopped?: boolean; looped?: boolean; circled?: boolean; photos?: PhotoNote }> {
+    if ((!this.cluster || !this.loaded) && this.waitingFor) throw new Error(`waiting for ${this.waitingFor} to come back: the model does not fit without it. ask again in a moment`);
     if (!this.cluster || !this.loaded) throw new Error('no model loaded: open connect and load one');
     const loaded = this.loaded;
     const photos = checkPhotos(o.photos);
@@ -2851,7 +2860,9 @@ export class Engine {
       // a split whose device went away (asleep, wi-fi gone, kula closed there): load again
       // without it and, when nothing of the answer was shown yet, answer again
       if (!ac.signal.aborted && loaded.mode === 'split' && !o.retried) {
-        const gone = await this.recoverSplit(loaded);
+        // the person's own stop, not ac: the recovery unloads, and an unload aborts every answer's ac
+        const gone = await this.recoverSplit(loaded, () => !!o.signal?.aborted || me.halted);
+        if (gone && me.halted) return { text: shown, tokens: pieces, ms: Date.now() - t0, firstMs: first, tps: 0, device: dev, stopped: true, ...circled() };
         if (gone) {
           // this attempt is over: the nested answer below is the one thinking now (answering) and
           // the one the brain's card stops (stopAnswer), never this frozen one
@@ -2933,7 +2944,7 @@ export class Engine {
   // The devices of a split that no longer answer on their rpc channel; when there are any,
   // the model is loaded again with the others (or here alone) and their names come back. null: every
   // device answers, or nobody could look. A model that cannot be loaded again throws, saying who went and why.
-  private async recoverSplit(loaded: NonNullable<Engine['loaded']>): Promise<string | null> {
+  private async recoverSplit(loaded: NonNullable<Engine['loaded']>, stopped: () => boolean = () => false): Promise<string | null> {
     const ids = (loaded.parts ?? []).filter((x) => !x.local).map((x) => x.id);
     if (!ids.length || !this.lastLoad) return null;
     const file = this.file();
@@ -2950,11 +2961,40 @@ export class Engine {
     const last = this.lastLoad;
     const rest = Array.isArray(last.peers) ? (last.peers as unknown[]).map(String).filter((id) => !left.has(id)) : [];
     this.note(`${names} stopped answering in the split: loading the model again ${rest.length ? 'without it' : 'on this computer alone'}`);
-    await this.unload(true);
+    await this.unload(true, true);
     try { await this.load({ ...last, peers: rest }, () => {}, { by: 'recover', alone: !rest.length }); } catch (e) {
-      throw new Error(`${names} stopped answering, and the model could not go on without it: ${(e as Error).message}`);
+      // too big for what is left (1.1.2027): the model was split because it had to be, and a wi-fi that
+      // blinked is usually back in seconds. Wait for the device and load the same split again
+      if (!/^too big:/.test((e as Error).message) || !(await this.comesBack(gone.map((r) => r.peer.id), names, stopped))) {
+        throw new Error(`${names} stopped answering, and the model could not go on without it: ${(e as Error).message}`);
+      }
+      try { await this.load({ ...last }, () => {}, { by: 'recover' }); } catch (e2) {
+        throw new Error(`${names} came back, but the model could not be loaded again: ${(e2 as Error).message}`);
+      }
     }
     return names;
+  }
+
+  /** waits until every one of these devices answers on its rpc channel again; false when one does not in
+   *  time, or when the person stopped it or loaded something meanwhile */
+  private async comesBack(ids: string[], names: string, stopped: () => boolean): Promise<boolean> {
+    const stops = this.stops, unloads = this.unloads, until = Date.now() + (this.opts.comeBackMs ?? COME_BACK_MS);
+    const over = () => this.closed || stopped() || this.stops !== stops || this.unloads !== unloads || !!this.loading || !!this.loaded;
+    this.note(`the model does not fit without ${names}: waiting for it to come back`);
+    this.waitingFor = names;
+    try {
+      while (!over() && Date.now() < until) {
+        // the book is read again each time: it may come back at a new address, or by its cable
+        const groups = groupPeers(readPeers(this.file()));
+        const ways = ids.map((id) => groupOf(groups, id) ?? []);
+        const r = await probePeers(ways.flat(), this.opts.probeMs ?? 2000, ['rpc'], undefined, this.roads()).catch(() => []);
+        if (over()) return false;
+        const ok = new Set(r.filter((x) => x.rpc.ok).map((x) => x.peer.id));
+        if (ways.every((g) => g.some((p) => ok.has(p.id)))) { this.note(`${names} answers again: loading the same split`); return true; }
+        await new Promise((done) => setTimeout(done, Math.min(1000, Math.max(0, until - Date.now()))));
+      }
+      return false;
+    } finally { this.waitingFor = null; }
   }
 
   // ---- photos (10.11.2026, ui/vision.ts): the vision model on this computer and its setting

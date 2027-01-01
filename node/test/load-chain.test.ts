@@ -186,7 +186,7 @@ function apiSpy(target: number | null, o: { inject?: (e: any) => any; dropFetch?
   });
 }
 
-interface Worker { peer: Peer; prepares: any[]; models: string; rpc: { got: number }; close: () => Promise<void>; gateDown: () => Promise<void> }
+interface Worker { peer: Peer; prepares: any[]; models: string; rpc: { got: number }; close: () => Promise<void>; gateDown: () => Promise<void>; gateUp: () => Promise<void> }
 // a worker: its api (real, or none: the phone app) behind the spy, its rpc stand in, a tls gate
 // that knows this computer
 async function worker(name: string, o: { file?: Buffer | null; llama?: boolean; oldApp?: boolean; far?: boolean; fills?: boolean; spy?: Parameters<typeof apiSpy>[1] } = {}): Promise<Worker> {
@@ -204,7 +204,8 @@ async function worker(name: string, o: { file?: Buffer | null; llama?: boolean; 
   const identity = createIdentity(name);
   const paired = new Paired(null);
   paired.add(MAC.fp);
-  const gate = await startGateServer({ port: 0, host: '127.0.0.1', secret: null, targets: (ch) => (ch === 'api' ? spy.port : ch === 'rpc' ? rpc.port : null), tls: { identity, paired, pin: null } });
+  const open = (port: number) => startGateServer({ port, host: '127.0.0.1', secret: null, targets: (ch) => (ch === 'api' ? spy.port : ch === 'rpc' ? rpc.port : null), tls: { identity, paired, pin: null } });
+  let gate = await open(0);
   const peer: Peer = {
     id: `id-${name}`, name, named: true, host: '127.0.0.1', port: gate.port, secret: '', fp: identity.fp, pin: null, paired_at: T0,
     kind: 'pc', ram: 8000, bw: 20, added_at: T0, link: { mbps: 50, rttMs: 1, at: T0, error: null },
@@ -214,6 +215,7 @@ async function worker(name: string, o: { file?: Buffer | null; llama?: boolean; 
   return {
     peer, prepares: spy.prepares, models, rpc,
     gateDown: async () => { if (!down) { down = true; await gate.close(); } },
+    gateUp: async () => { if (down) { gate = await open(peer.port); down = false; } },
     close: async () => { if (!down) await gate.close(); spy.close(); rpc.close(); await api?.close(); },
   };
 }
@@ -623,6 +625,90 @@ test('a split that loses a device: goes on with the rest; the last one gone, on 
     assert.equal(await recover(), 'one');
     assert.deepEqual(engine.status().loaded!.parts!.map((p) => p.id), ['local']);
   } finally { await engine.close(); await a.close(); await b.close(); }
+});
+
+// the toy takes about 305 MB whole and 300 on this computer at least: 432 MB free (× 0.7) is between
+const SMALL = { freeMb: () => 432 };
+test('a split that does not fit without the device that left waits for it and loads the same split again', async () => {
+  const a = await worker('blinks', { file: MODEL });
+  const { engine, logs } = engineFor([a.peer], { extra: { ...SMALL, comeBackMs: 20_000, probeMs: 300 } });
+  try {
+    await engine.load(splitReq([a.peer]), () => {});
+    await a.gateDown();
+    const back = setTimeout(() => void a.gateUp(), 1200);
+    const t0 = Date.now();
+    assert.equal(await (engine as any).recoverSplit((engine as any).loaded), 'blinks');
+    clearTimeout(back);
+    assert.ok(Date.now() - t0 >= 1100, 'it waited');
+    assert.deepEqual(engine.status().loaded!.parts!.map((p) => p.id), ['local', 'id-blinks']);
+    assert.ok(engine.status().decisions.some((d) => /does not fit without blinks: waiting/.test(d.text)), logs.join('\n'));
+  } finally { await engine.close(); await a.close(); }
+});
+
+// through an answer, as it happens: the recovery's own unload aborts every answer's controller, and the
+// wait once took that for the person's stop (seen with the real llama.cpp, 1.1.2027)
+test('the device goes in the middle of an answer and comes back: the same answer is finished', async () => {
+  const a = await worker('midway', { file: MODEL });
+  const { engine } = engineFor([a.peer], { extra: { ...SMALL, comeBackMs: 20_000, probeMs: 300 } });
+  let back: NodeJS.Timeout | undefined;
+  try {
+    await engine.load(splitReq([a.peer]), () => {});
+    (engine as any).cluster.chat = async (_: unknown, on: (t: string) => void) => {
+      on('one two');
+      await a.gateDown();
+      back = setTimeout(() => void a.gateUp(), 1000);
+      throw new Error('the split server went away');
+    };
+    const got: string[] = [];
+    const r = await engine.chat([{ role: 'user', content: 'count' }], (t) => { got.push(t); });
+    assert.ok(r.text.startsWith('one two') && r.text.length > 'one two'.length, r.text);
+    assert.deepEqual(engine.status().loaded!.parts!.map((p) => p.id), ['local', 'id-midway']);
+  } finally { clearTimeout(back); await engine.close(); await a.close(); }
+});
+
+test('a device that comes back at another address is found there', async () => {
+  const a = await worker('moved', { file: MODEL }), b = await worker('moved2', { file: MODEL });
+  const { engine, peersFile } = engineFor([a.peer], { extra: { ...SMALL, comeBackMs: 20_000, probeMs: 300 } });
+  try {
+    await engine.load(splitReq([a.peer]), () => {});
+    await a.gateDown();
+    // the same record in the book, now pointing at a gate that answers
+    setTimeout(() => writePeers([{ ...a.peer, port: b.peer.port, fp: b.peer.fp }], peersFile), 800);
+    assert.equal(await (engine as any).recoverSplit((engine as any).loaded), 'moved');
+    assert.deepEqual(engine.status().loaded!.parts!.map((p) => p.id), ['local', 'id-moved']);
+  } finally { await engine.close(); await a.close(); await b.close(); }
+});
+
+test('the wait for a device ends: it stays away, or the person stops it; then it says who and why', async () => {
+  const a = await worker('away', { file: MODEL });
+  const { engine } = engineFor([a.peer], { extra: { ...SMALL, comeBackMs: 900, probeMs: 300 } });
+  try {
+    const why = (e: Error) => /^away stopped answering, and the model could not go on without it: too big: /.test(e.message);
+    await engine.load(splitReq([a.peer]), () => {});
+    await a.gateDown();
+    await assert.rejects((engine as any).recoverSplit((engine as any).loaded), why);
+    assert.equal(engine.status().loaded, null);
+    await a.gateUp();
+    (engine as any).opts.comeBackMs = 60_000;
+    await engine.load(splitReq([a.peer]), () => {});
+    await a.gateDown();
+    const ac = new AbortController(), t0 = Date.now();
+    setTimeout(() => ac.abort(), 1000);
+    await assert.rejects((engine as any).recoverSplit((engine as any).loaded, () => ac.signal.aborted), why);
+    assert.ok(Date.now() - t0 < 10_000, 'a stop ends the wait');
+    // an unload from a card, another tab or the api ends it too, and the device's return loads nothing
+    await a.gateUp();
+    await engine.load(splitReq([a.peer]), () => {});
+    await a.gateDown();
+    const waiting = assert.rejects((engine as any).recoverSplit((engine as any).loaded), why);
+    for (let i = 0; i < 50 && !(engine as any).waitingFor; i++) await new Promise((ok) => setTimeout(ok, 50));
+    await assert.rejects(engine.chat([{ role: 'user', content: 'hi' }], () => {}), /waiting for away to come back/);
+    await engine.unload();
+    await a.gateUp();
+    await waiting;
+    assert.equal(engine.status().loaded, null);
+    assert.equal((engine as any).waitingFor, null);
+  } finally { await engine.close(); await a.close(); }
 });
 
 test('a split that loses a device and needs a new yes says who went and why, and leaves the request to ask for', async () => {
