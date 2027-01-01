@@ -62,11 +62,13 @@ try {
   // a computer in use, or one running out of memory, scatters its runs: such a result is not a measurement
   const spread = (Math.max(...write) - Math.min(...write)) / median(write);
   if (spread > 0.2) throw new Error(`the runs differ by ${Math.round(spread * 100)}% (${write.join(', ')}): close what is open, rest the computer, measure again`);
+  // reading can scatter while writing is steady (1 January 2027, 1.7B: 252 to 331): then only the writing is kept
+  const steady = (Math.max(...read) - Math.min(...read)) / median(read) <= 0.2;
   const fp = sh('footprint', [String(srv.pid)]).match(/Footprint:\s*([\d.]+)\s*(KB|MB|GB)/i);
   const mb = fp ? Math.round(Number(fp[1]) * { KB: 1 / 1024, MB: 1, GB: 1024 }[fp[2].toUpperCase()]) : null;
   console.log(JSON.stringify({
     date: new Date().toLocaleDateString('sv'), devices: [opt('device')], model: opt('model'), way: 'alone', link: null,
-    write_tps: median(write), write_runs: write, read_tps: median(read), read_runs: read, first_ms: median(first), load_s,
+    write_tps: median(write), write_runs: write, read_tps: steady ? median(read) : null, ...(steady ? { read_runs: read } : {}), first_ms: steady ? median(first) : null, load_s,
     // footprint can leave the mapped model file out: less than the file is not the memory it needs
     memory_mb: mb && mb >= fs.statSync(file).size / 1048576 ? mb : null,
     prompt_tokens: 512, reply_tokens: 128, runtime: 'llama.cpp b11157', power, protocol: 'pp512-tg128',
