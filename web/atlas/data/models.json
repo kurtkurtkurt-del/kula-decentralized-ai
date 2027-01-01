@@ -1,0 +1,17 @@
+[
+ {"id": "gemma4-12b", "name": "Gemma 4 12B", "size": 7121861440, "kv": 656, "tasks": ["chat"], "license": "Apache 2.0", "tr_pub": 55, "rank": 9, "layers": 48, "hidden": 3840, "vocab": 262144, "bpp": 0.55},
+ {"id": "qwen3.5-9b", "name": "Qwen3.5 9B", "size": 5680522464, "kv": 128, "tasks": ["chat"], "license": "Apache 2.0", "tr_pub": 48, "rank": 8, "layers": 32, "hidden": 4096, "vocab": 248320, "bpp": 0.55},
+ {"id": "gemma4-e4b", "name": "Gemma 4 E4B", "size": 4977171584, "kv": 168, "tasks": ["chat"], "license": "Apache 2.0", "tr_pub": 42, "rank": 7, "layers": 42, "hidden": 2560, "vocab": 262144, "bpp": 0.55},
+ {"id": "qwen3.5-4b", "name": "Qwen3.5 4B", "size": 2740937888, "kv": 128, "tasks": ["chat"], "license": "Apache 2.0", "tr_pub": 40, "exam": [26, 11], "rank": 6, "layers": 32, "hidden": 2560, "vocab": 248320, "bpp": 0.55},
+ {"id": "gemma4-e2b", "name": "Gemma 4 E2B", "size": 3106738272, "kv": 70, "tasks": ["chat"], "license": "Apache 2.0", "tr_pub": 30, "rank": 5, "layers": 35, "hidden": 1536, "vocab": 262144, "bpp": 0.55},
+ {"id": "qwen3-1.7b-q8", "name": "Qwen3 1.7B", "size": 1834426016, "kv": 112, "tasks": ["chat"], "license": "Apache 2.0", "exam": [23, 9], "rank": 4, "layers": 28, "hidden": 2048, "vocab": 151936, "bpp": 1},
+ {"id": "qwen3.5-2b", "name": "Qwen3.5 2B", "size": 1280835840, "kv": 48, "tasks": ["chat"], "license": "Apache 2.0", "tr_pub": 16, "exam": [21, 9], "rank": 3, "layers": 24, "hidden": 2048, "vocab": 248320, "bpp": 0.55},
+ {"id": "qwen3-0.6b-q8", "name": "Qwen3 0.6B", "size": 639446688, "kv": 56, "tasks": ["chat"], "license": "Apache 2.0", "exam": [20, 7], "rank": 2, "layers": 28, "hidden": 1024, "vocab": 151936, "bpp": 1},
+ {"id": "qwen3.5-0.8b", "name": "Qwen3.5 0.8B", "size": 532517120, "kv": 48, "tasks": ["chat"], "license": "Apache 2.0", "exam": [17, 6], "rank": 1, "layers": 24, "hidden": 1024, "vocab": 248320, "bpp": 0.55},
+ {"id": "qwen3-coder-30b-a3b", "name": "Qwen3 Coder 30B-A3B", "size": 18556689568, "kv": 96, "active": 0.113, "tasks": ["code"], "license": "Apache 2.0", "rank": 3, "layers": 48, "hidden": 2048, "vocab": 151936, "bpp": 0.55},
+ {"id": "qwen2.5-coder-7b", "name": "Qwen2.5 Coder 7B", "size": 4683073536, "kv": 56, "tasks": ["code"], "license": "Apache 2.0", "rank": 2, "layers": 28, "hidden": 3584, "vocab": 152064, "bpp": 0.55},
+ {"id": "qwen2.5-coder-1.5b", "name": "Qwen2.5 Coder 1.5B", "size": 1117320768, "kv": 28, "tasks": ["code"], "license": "Apache 2.0", "rank": 1, "layers": 28, "hidden": 1536, "vocab": 151936, "bpp": 0.55},
+ {"id": "gemma3-4b", "name": "Gemma 3 4B", "size": 2489757856, "kv": 136, "tasks": ["photo"], "license": "Gemma", "rank": 3, "layers": 34, "hidden": 2560, "vocab": 262144, "bpp": 0.55},
+ {"id": "smolvlm2-2.2b-q4", "name": "SmolVLM2 2.2B", "size": 1112602656, "kv": 192, "tasks": ["photo"], "license": "Apache 2.0", "rank": 2, "layers": 24, "hidden": 2048, "vocab": 49280, "bpp": 0.55},
+ {"id": "smolvlm-500m-q8", "name": "SmolVLM 500M", "size": 436806912, "kv": 40, "tasks": ["photo"], "license": "Apache 2.0", "rank": 1, "layers": 32, "hidden": 960, "vocab": 49280, "bpp": 1}
+]

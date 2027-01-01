@@ -1,0 +1,8 @@
+[
+ {"id":"mac-air-m1","name":"MacBook Air M1","short":"Mac","kind":"laptop","mm":[304,212],"chip":"Apple M1","year":2020,"ram_mb":8192,"gives_mb":3700,
+  "gives_why":"Qwen3.5 4B bu Mac'te gerçekten çalışıyor; daha büyüğü denenmedi","bw_gbs":45.6,"storage_free_gb":14},
+ {"id":"galaxy-s25-plus","name":"Galaxy S25+","short":"Telefon","kind":"phone","mm":[76,158],"chip":"Snapdragon 8 Elite","year":2025,"ram_mb":12288,"gives_mb":2650,
+  "gives_why":"ölçüldüğü anda boş olan 3,5 GB'ın dörtte üçü","bw_gbs":49.9,"storage_free_gb":37},
+ {"id":"galaxy-tab-s10-fe","name":"Galaxy Tab S10 FE","short":"Tablet","kind":"tablet","mm":[254,166],"chip":"Exynos 1580","year":2025,"ram_mb":null,"gives_mb":2500,
+  "gives_why":"ölçüldüğü anda boş olan 3,3 GB'ın dörtte üçü","bw_gbs":11.8,"storage_free_gb":null}
+]
