@@ -6,6 +6,7 @@
 // Alone on this computer only. It wants the charger and nothing heavy open, refuses runs that differ
 // by more than a fifth, writes no file, and stops what it starts.
 import { spawn, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,6 +25,12 @@ const port = await new Promise((ok) => { const s = net.createServer().listen(0, 
 const batt = sh('pmset', ['-g', 'batt']);
 const power = { source: /AC Power/.test(batt) ? 'charger' : 'battery', low_power_mode: /lowpowermode\s+1/.test(sh('pmset', ['-g'])) };
 if (power.source !== 'charger') { console.error('on battery: plug it in first'); process.exit(1); }
+// what everything else here is using, in percent of one core: steady work beside the runs slows all five
+// alike, so their spread does not show it (1 January 2027)
+const others = (mine) => sh('ps', ['-Ao', 'pid=,pcpu=']).trim().split('\n').map((l) => l.trim().split(/\s+/))
+  .filter(([pid]) => Number(pid) !== process.pid && Number(pid) !== mine).reduce((a, [, c]) => a + Number(c.replace(',', '.')), 0);
+const calm = (when, mine) => { const c = Math.round(others(mine)); if (c > 100) throw new Error(`other programs used ${c}% of a core ${when}: measure again when they are done`); };
+try { calm('before the runs'); } catch (e) { console.error(e.message); process.exit(1); }
 const t0 = Date.now();
 const srv = spawn(bin, ['-m', file, '--host', '127.0.0.1', '--port', String(port), '-c', '2048', '-np', '1', '-ngl', '999', '--no-webui'], { stdio: 'ignore' });
 let gone = false; srv.on('exit', () => { gone = true; });
@@ -49,16 +56,19 @@ try {
   for (let k = 0; k < reps; k++) {
     const a = await ask(words(k), 128);
     if (a.prompt_n < 500 || a.predicted_n !== 128) throw new Error(`short run: ${a.prompt_n}/${a.predicted_n}`);
+    calm(`during run ${k + 1}`, srv.pid);
     read.push(r1(a.prompt_per_second)); write.push(r1(a.predicted_per_second)); first.push(Math.round(a.prompt_ms));
   }
   // a computer in use, or one running out of memory, scatters its runs: such a result is not a measurement
   const spread = (Math.max(...write) - Math.min(...write)) / median(write);
   if (spread > 0.2) throw new Error(`the runs differ by ${Math.round(spread * 100)}% (${write.join(', ')}): close what is open, rest the computer, measure again`);
   const fp = sh('footprint', [String(srv.pid)]).match(/Footprint:\s*([\d.]+)\s*(KB|MB|GB)/i);
+  const mb = fp ? Math.round(Number(fp[1]) * { KB: 1 / 1024, MB: 1, GB: 1024 }[fp[2].toUpperCase()]) : null;
   console.log(JSON.stringify({
     date: new Date().toLocaleDateString('sv'), devices: [opt('device')], model: opt('model'), way: 'alone', link: null,
     write_tps: median(write), write_runs: write, read_tps: median(read), read_runs: read, first_ms: median(first), load_s,
-    memory_mb: fp ? Math.round(Number(fp[1]) * { KB: 1 / 1024, MB: 1, GB: 1024 }[fp[2].toUpperCase()]) : null,
+    // footprint can leave the mapped model file out: less than the file is not the memory it needs
+    memory_mb: mb && mb >= fs.statSync(file).size / 1048576 ? mb : null,
     prompt_tokens: 512, reply_tokens: 128, runtime: 'llama.cpp b11157', power, protocol: 'pp512-tg128',
   }));
 } catch (e) { console.error(`${path.basename(file)}: ${e.message}`); process.exitCode = 1; } finally { srv.kill('SIGTERM'); }
