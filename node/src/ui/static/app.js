@@ -1722,7 +1722,7 @@ async function applyCard(id) {
     postJson('brain/apply', { id, action: a }).then((r) => { if (r?.view) S.brain = r.view; renderBrain(); }).catch(() => {});
     if (a.panel === 'branch' && a.branch) openBranch(a.branch);
     else if (a.panel === 'devices') openDevices();
-    else if (a.panel === 'models') openConnect();
+    else if (a.panel === 'models') openConnect(false, false, id.startsWith('models:unused:') ? 'mine' : undefined);
     else if (a.panel === 'settings') openSettings();
     return;
   }

@@ -32,6 +32,7 @@ import { Seen, pairedFile, removePaired } from '../unpair.js';
 import { loadOrCreate as loadDeviceKey } from '../audit/key.js';
 import { ownerBlind, loadAttestConfig, loadStatusList, type AttestPolicy, type Why } from '../attest.js';
 import { home, repoRoots } from '../paths.js';
+import { readUse, unusedSince } from '../modeluse.js';
 import { Ready, type ReadyDeps, type ReadyView } from './ready.js';
 import { findLlama, sha256File, TAG, type LlamaBinaries } from '../llama.js';
 import { download, sha256Of } from '../download.js';
@@ -259,6 +260,7 @@ export interface ModelRow {
   here: boolean;              // the file is on this computer
   needMb: number;             // about what running it whole takes at ctx 4096
   vision: boolean;            // it sees photos (it has an image encoder, mmproj, in the catalog)
+  unusedSince?: number | null;   // ms: here and not used since (modeluse.ts); null: kula cannot say; absent: not here
 }
 
 // The "vision model" setting (settings › model): which model reads photos on this computer.
@@ -1861,9 +1863,11 @@ export class Engine {
   lineup(): LineupView { return lineupView(freeRamMB(), Math.round(os.totalmem() / MB)); }
 
   models(): ModelRow[] {
+    const use = readUse();
+    const idle = (file: string) => { const at = this.findLocal(file); return at ? { unusedSince: unusedSince(at, use) } : {}; };
     const rows: ModelRow[] = this.catalog.map((m) => ({
       id: m.id, name: m.name, file: m.file, size: m.size, quant: m.quant, params_b: m.params_b, active_b: m.active_b ?? null, blurb: m.blurb,
-      catalog: true, here: !!this.findLocal(m.file), needMb: needMb(m.size + (m.mmproj?.size ?? 0), m.kv_mb_per_1k, 4096), vision: !!m.mmproj,
+      catalog: true, here: !!this.findLocal(m.file), needMb: needMb(m.size + (m.mmproj?.size ?? 0), m.kv_mb_per_1k, 4096), vision: !!m.mmproj, ...idle(m.file),
     }));
     const seen = new Set(this.catalog.map((m) => m.file));
     for (const d of this.dirs()) {
@@ -1875,7 +1879,7 @@ export class Engine {
         let size = 0;
         try { size = fs.statSync(path.join(d, n)).size; } catch { continue; }
         const quant = /(q\d_[a-z0-9_]+|q\d_\d|f16|bf16)/i.exec(n)?.[1]?.toUpperCase() ?? null;
-        rows.push({ id: `local:${n}`, name: n.replace(/\.gguf$/, ''), file: n, size, quant, params_b: null, active_b: null, blurb: 'a file on this computer', catalog: false, here: true, needMb: needMb(size, 64, 4096), vision: false });
+        rows.push({ id: `local:${n}`, name: n.replace(/\.gguf$/, ''), file: n, size, quant, params_b: null, active_b: null, blurb: 'a file on this computer', catalog: false, here: true, needMb: needMb(size, 64, 4096), vision: false, ...idle(n) });
       }
     }
     return rows;

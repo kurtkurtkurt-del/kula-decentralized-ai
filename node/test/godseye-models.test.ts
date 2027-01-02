@@ -355,3 +355,43 @@ test('no card offers a download the disk here has no room for; one already here 
   assert.ok(ids(() => near(0, photos(1), [cur, eye])).includes('models:vision:eye'));
   assert.ok(!ids(() => near(-1, photos(1), [cur, eye])).includes('models:vision:eye'));
 });
+
+test('a download card that shows stays while the free disk wobbles a little under the line', () => {
+  const away = model({ id: 'away', name: 'Away', needMb: 3000, size: 3000 * 1048576, here: false });
+  const { look, card } = branch();
+  const at = (free: number) => snap({ host: { name: 'mac', freeMb: 9000, diskFreeMb: free }, models: [away] });
+  for (let i = 0; i < 4; i++) look(at(3512));
+  for (let i = 0; i < 8; i++) look(at(3450));
+  assert.ok(card('models:pick:away'), 'within SLACK it stays');
+  for (let i = 0; i < 8; i++) look(at(3000));
+  assert.equal(card('models:pick:away'), undefined);
+});
+
+test('unused: with the disk nearly full, the biggest model not used for a month; never one still needed (2.1.2027)', () => {
+  const DAY = 86_400_000;
+  const NOW = 100 * DAY;
+  const old = (days: number) => NOW - days * DAY;
+  const a = model({ id: 'a', name: 'A', file: 'a.gguf', size: 2e9, unusedSince: old(45) });
+  const b = model({ id: 'b', name: 'B', file: 'b.gguf', size: 1e9, unusedSince: old(40) });
+  const c = model({ id: 'c', name: 'C', file: 'c.gguf', size: 3e9, unusedSince: old(3) });
+  const got = (o: Record<string, any> = {}, ms = [a, b, c]) => {
+    let t = NOW;
+    const br = models.create({ now: () => t, load: <T,>(f: T): T => f, save: () => {}, emit: () => {}, peek: () => null } as any);
+    for (let i = 0; i < 4; i++) { t += 5000; const s = snap({ host: { name: 'mac', freeMb: 8000, diskFreeMb: 4000 }, models: ms, ...o }); s.at = t; br.observe(s, null); }
+    return br.view().suggestions.filter((x: any) => x.id.startsWith('models:unused:'));
+  };
+  const [card, more] = got();
+  assert.equal(card.id, 'models:unused:a');
+  assert.equal(more, undefined);
+  assert.deepEqual(card.action, { do: 'open', panel: 'models' });   // it opens the list, it never deletes
+  assert.match(card.title, /^A takes 1\.9 GB and was not used for 45 days$/);
+  const id = (o?: any, ms?: any) => got(o, ms)[0]?.id;
+  assert.equal(id({ host: { name: 'mac', freeMb: 8000, diskFreeMb: 9000 } }), undefined);   // room enough
+  assert.equal(id({ host: { name: 'mac', freeMb: 8000, diskFreeMb: null } }), undefined);   // nobody could say
+  assert.equal(id({ work: { loaded: loaded('here', a, [local]) } }), 'models:unused:b');
+  assert.equal(id({ projects: [{ id: 'p', state: 'waiting', model: 'a', peers: [] }] }), 'models:unused:b');
+  assert.equal(id({ projects: [{ id: 'p', state: 'done', model: 'a', peers: [] }] }), 'models:unused:a');
+  assert.equal(id({}, [{ ...a, unusedSince: null }, c]), undefined);      // kula cannot say
+  assert.equal(id({}, [{ ...a, catalog: false }, c]), undefined);         // the person's own file: not to be had again
+  assert.equal(id({}, [a]), undefined);                                   // the only one here
+});

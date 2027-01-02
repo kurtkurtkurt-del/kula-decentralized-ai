@@ -2,6 +2,7 @@
 import net from 'node:net';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { noteUse } from './modeluse.js';
 
 // A child has ended when it exited with a code OR was killed by a signal (then exitCode stays null
 // and signalCode says which: llama-server aborting on a worker that went away is SIGABRT).
@@ -127,6 +128,9 @@ export async function startChild(name: string, bin: string, args: string[], port
     throw new Error(`${name}: ${(e as Error).message}\n${tail.join('\n')}`);
   }
   log(`${name} listening on 127.0.0.1:${port}`);
+  // the model it runs is in use from now until it ends (modeluse.ts)
+  const model = args[args.indexOf('-m') + 1];
+  if (args.includes('-m') && model) { noteUse(model); proc.once('exit', () => noteUse(model)); }
   return {
     proc,
     port,

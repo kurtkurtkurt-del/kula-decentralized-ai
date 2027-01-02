@@ -585,6 +585,7 @@ function modelsOf(raw: unknown): EyeModel[] {
       needMb: capped(m.needMb, 0, MB_MAX) ?? 0,
       ...(m.active_b !== undefined ? { active_b: capped(m.active_b, 0, PARAMS_MAX) } : {}),
       ...(m.vision !== undefined ? { vision: bool2(m.vision) } : {}),
+      ...(m.unusedSince !== undefined ? { unusedSince: isTime(m.unusedSince) ? m.unusedSince : null } : {}),
       ...(m.score !== undefined ? { score: num(m.score, 0, 100) } : {}),
       ...(m.exam !== undefined ? { exam: examOf(m.exam) } : {}),
     });

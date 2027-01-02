@@ -11,6 +11,7 @@
 //     flag (rpcguard.ts), so only this file writes pieces
 // The index, <home>/rpc-cache/index.json, holds by model sha256 each piece's hash, bytes, mtime and
 // when it was last prepared, and by file path the gguf's sha256 for its size and mtime.
+import { noteUse } from './modeluse.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -292,6 +293,7 @@ export function fillCache(file: string, sha256: string, blocks?: BlockHint | nul
   try { root = opts.root ?? cacheRoot(); } catch (e) {
     return Promise.resolve({ ok: false, tensors: 0, pieces: 0, bytes: 0, written: 0, writtenBytes: 0, kept: 0, unsized: 0, swept: 0, ms: 0, dir: '', message: `no rpc cache folder: ${(e as Error).message}`, wire: 0 });
   }
+  noteUse(file);   // another device's split is made from this file: it is in use
   return withLock(root, () => fill(file, sha256, blocks ?? null, root, opts));
 }
 

@@ -11,6 +11,8 @@
 //   loop     kula stopped an answer of the loaded model because it kept writing the same lines
 //            (ui/loop.ts, work.loops): a bigger model that fits where it runs, or a warning when
 //            none does (19.11.2026)
+//   unused   this computer's disk is nearly full and a catalog model here was not used for a month:
+//            the biggest such, with the list where the person may delete it. The brain deletes nothing.
 //   circling the answer being written now goes in circles while thinking (ui/ruminate.ts,
 //            work.answering): a weight-3 warning with a stop, any mode, live (not held by Steady)
 // Better (1.1.2027, until then: bigger): the model's score from public tests, kula's own questions
@@ -80,11 +82,14 @@ const judged = (m: EyeModel) => (scored(m) ? `${m.score} of 100 in kula's readin
 /** free disk a download must leave, MB: policy.ts KEEP_FREE_BYTES, which stops one that would not */
 export const KEEP_DISK_MB = 512;
 /** is there disk here for a model that is not here yet: the download's own rule. a disk nobody could
- *  read stops nothing. slack (under 1) lets a card that shows stay while the free disk wobbles */
+ *  read stops nothing. slack (SLACK, over 1) lets a card that shows stay while the free disk wobbles */
 export function diskFor(s: Snapshot, m: EyeModel, slack = 1): boolean {
   const free = s.host.diskFreeMb;
-  return m.here || free == null || (m.size / 1048576 + KEEP_DISK_MB) * slack <= free;
+  return m.here || free == null || m.size / 1048576 + KEEP_DISK_MB <= free * slack;
 }
+export const DISK_LOW_MB = 5 * 1024;   // under this much free the disk counts as nearly full
+export const UNUSED_MS = 30 * 24 * 3600_000;   // a model not used for this long may go
+
 /** a load on this computer of a model not here downloads it first (kula's engine): say so and how big */
 const fetchedFirst = (m: EyeModel, seats: Seat[]) => (!m.here && seats.some((x) => x.local) ? `it is fetched first (${gb1(m.size / 1048576)})` : null);
 
@@ -233,6 +238,23 @@ export function create(ctx: BranchCtx): Branch {
           id: cardId('models', 'fetch', want.id), kind: 'suggest', weight: 1, action: { do: 'fetch', model: want.id }, label: 'fetch',
           title: `${want.name} would fit ${seatName(s, host)} and is not here yet`,
           why: `it needs about ${gb1(want.needMb)} of the ${gb1(host.capMb)} free here${hereBest ? `; the ${scored(hereBest) ? 'best' : 'biggest'} here is ${hereBest.name} (${gb1(hereBest.needMb)})` : '; no model that fits is here'}.${judged(want) ? ` ${judged(want)}.` : ''} fetching takes ${gb1(want.size / 1048576)} of disk and checks its sha256.`,
+        });
+      }
+    }
+
+    // unused: the disk is nearly full and a model here has not been used for a month. Only one that can
+    // be fetched again, never the only one here, nor one a load or a night project still needs
+    const free = s.host.diskFreeMb;
+    if (free != null && free < DISK_LOW_MB * slack) {
+      const needed = new Set([L?.model.id, L?.model.file, s.work.loading?.model, ...s.projects.filter((p) => p.state === 'waiting' || p.state === 'running').map((p) => p.model)]);
+      const here = s.models.filter((m) => m.here);
+      const idle = here.filter((m) => m.catalog && m.unusedSince != null && s.at - m.unusedSince >= UNUSED_MS && !needed.has(m.id) && !needed.has(m.file) && !needed.has(m.name))
+        .sort((a, b) => b.size - a.size)[0];
+      if (idle && here.length > 1) {
+        out.push({
+          id: cardId('models', 'unused', idle.id), kind: 'suggest', weight: 1, action: { do: 'open', panel: 'models' }, label: 'my models',
+          title: `${idle.name} takes ${gb1(idle.size / 1048576)} and was not used for ${Math.floor((s.at - idle.unusedSince!) / 86_400_000)} days`,
+          why: `this computer's disk has ${gb1(free)} free. kula deletes nothing by itself: × beside it in my models does, and it can be fetched again.`,
         });
       }
     }
