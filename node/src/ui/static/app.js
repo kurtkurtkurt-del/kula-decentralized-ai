@@ -3067,17 +3067,17 @@ window.addEventListener('pointerup', () => { if (!poolPress) return; poolPress =
 window.addEventListener('pointercancel', () => { poolPress = false; poolDrawSoon(); });
 window.addEventListener('contextmenu', () => { if (!poolPress) return; poolPress = false; poolDrawSoon(); });
 document.addEventListener('focusin', () => { poolRefocus = null; });
-// the highest-scoring chat model (not a coder, not a vision one) whose size fits `capMb`
+// the best chat model (not a coder, not a vision one) whose size fits `capMb`, by the same measure as
+// the sheet and the brain (wizard.js startPicks); its file comes onto this computer, so its disk counts
 function bestFit(capMb) {
   if (!capMb || !S.models.length || !S.lineup) return null;
-  const vision = new Set((S.lineup.makers ?? []).flatMap((k) => k.series.filter((x) => x.id === 'vision').flatMap((x) => x.models.map((m) => m.id))));
-  let best = null;
-  for (const r of wiz.modelRows(S.models)) {
-    const sc = scoreOf(r.id);
-    if (sc == null || !r.needMb || r.needMb > capMb || CODE_MODELS.has(r.id) || vision.has(r.id)) continue;
-    if (!best || sc > best.score) best = { id: r.id, name: r.name, needMb: r.needMb, score: sc };
-  }
-  return best;
+  const made = (S.lineup.makers ?? []).flatMap((k) => k.series);
+  const vision = new Set(made.filter((x) => x.id === 'vision').flatMap((x) => x.models.map((m) => m.id)));
+  const exam = new Map(made.flatMap((x) => x.models.map((m) => [m.id, m.exam ?? null])));
+  const list = wiz.modelRows(S.models).map((r) => ({ id: r.id, name: r.name, size: r.size, here: r.here, needMb: r.needMb, score: scoreOf(r.id), exam: exam.get(r.id) ?? null, tight: false }))
+    .filter((r) => r.score != null && r.needMb && r.needMb <= capMb && !CODE_MODELS.has(r.id) && !vision.has(r.id))
+    .sort((x, y) => y.score - x.score);
+  return wiz.startPicks(list, { diskMb: S.lineup.hereDiskMb ?? null }).good;
 }
 
 function renderPool() {
@@ -3125,7 +3125,7 @@ function renderPool() {
     go1.type = 'button';
     go1.dataset.k = 'best';
     go1.append('best that fits: ', el('b', '', best.name), ` · ${best.score}/100 · open`);
-    go1.title = `${best.name}: about ${(best.needMb / 1024).toFixed(1)} GB, the highest score that fits what the counted devices have free now`;
+    go1.title = `${best.name}: about ${(best.needMb / 1024).toFixed(1)} GB, the best that fits what the counted devices have free now`;
     go1.addEventListener('click', async () => {
       settings.model = best.id; saveSettings();
       await openConnect();
