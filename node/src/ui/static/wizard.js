@@ -619,3 +619,21 @@ function nextWhere(w, ev) {
   const r = nextOld(w, ev ?? {});
   return r !== w && r.flow !== 'where' ? { ...r, ...keepWhere(w) } : r;
 }
+
+// The one-tap suggestions on top of "which model?" (2.1.2027). `list`: what can run, best score first,
+// each { score, exam, here, size, needMb, tight }. The brain's own measure (godseye/branches/models.ts,
+// bestOf and diskFor; a test holds the two together): the top score, unless one within 10 points did at
+// least 3 better in kula's own questions; and never a download the disk has no room for (diskMb null:
+// not asked). Not its speed: the page does not know it before a load. `better`: one clearly above that
+// needs up to closeMb, so other programs closed (null: not offered). noDisk: the disk ruled one out.
+export function startPicks(list, { diskMb = null, closeMb = null } = {}) {
+  const room = (m) => m.here || diskMb == null || (m.size ?? 0) / 1048576 + 512 <= diskMb;
+  const can = list.filter(room);
+  const fits = can.filter((m) => !m.tight);
+  const top = fits[0] ?? null;
+  const rival = top?.exam ? fits.filter((m) => m.exam && m.exam.of === top.exam.of && m.score >= top.score - 10 && m.exam.right >= top.exam.right + 3).sort((a, b) => b.exam.right - a.exam.right)[0] : null;
+  const good = rival ?? top;
+  const behind = (m) => !!(good?.exam && m.exam && m.exam.of === good.exam.of && m.exam.right <= good.exam.right);
+  const better = closeMb == null ? null : can.find((m) => m.tight && m.needMb <= closeMb && m.score >= (good?.score ?? 0) + 10 && !behind(m)) ?? null;
+  return { good, better, noDisk: list.some((m) => !room(m) && (!m.tight || (closeMb != null && m.needMb <= closeMb)) && m.score > (good?.score ?? 0)) };
+}

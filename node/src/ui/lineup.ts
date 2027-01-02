@@ -212,10 +212,10 @@ export const FULL_CATALOG: UiModel[] = [...UI_CATALOG, ...LINEUP_EXTRA.filter((m
 
 // What GET lineup answers: the tree, each model either the id of a row in GET models (it can
 // run) or a dimmed entry with its reason. Memory is the page's check: it knows the devices.
-export interface LineupModel { id: string; name: string; quant: string; size: number | null; params_b: number | null; active_b: number | null; blurb: string; why: string | null; score: number | null }
+export interface LineupModel { id: string; name: string; quant: string; size: number | null; params_b: number | null; active_b: number | null; blurb: string; why: string | null; score: number | null; exam?: { right: number; of: number } | null }
 export interface LineupSeries { id: string; name: string; blurb: string; models: LineupModel[] }
 export interface LineupMaker { id: string; name: string; by: string; blurb: string; series: LineupSeries[] }
-export interface LineupView { makers: LineupMaker[]; hereFreeMb: number; hereTotalMb: number; llama: string }
+export interface LineupView { makers: LineupMaker[]; hereFreeMb: number; hereTotalMb: number; hereDiskMb: number | null; llama: string }
 
 
 // How capable each model is, out of 100 (17.11.2026): kula's own rough reading of public
@@ -243,7 +243,7 @@ export const EXAM: Record<string, { right: number; of: number }> = {
   'qwen3-0.6b-q8': { right: 20, of: 30 }, 'qwen3.5-0.8b': { right: 17, of: 30 },
 };
 
-export function lineupView(hereFreeMb: number, hereTotalMb: number): LineupView {
+export function lineupView(hereFreeMb: number, hereTotalMb: number, hereDiskMb: number | null = null): LineupView {
   const makers = LINEUP.map((k) => ({
     id: k.id, name: k.name, by: k.by, blurb: k.blurb,
     series: k.series.map((s) => ({
@@ -251,12 +251,12 @@ export function lineupView(hereFreeMb: number, hereTotalMb: number): LineupView 
       models: s.models.flatMap((m): LineupModel[] => {
         if (!isFile(m)) {
           const c = UI_CATALOG.find((x) => x.id === m.catalog);
-          return c ? [{ id: c.id, name: c.name, quant: c.quant, size: c.size, params_b: c.params_b, active_b: c.active_b ?? null, blurb: c.blurb, why: null, score: SCORE[c.id] ?? null }] : [];
+          return c ? [{ id: c.id, name: c.name, quant: c.quant, size: c.size, params_b: c.params_b, active_b: c.active_b ?? null, blurb: c.blurb, why: null, score: SCORE[c.id] ?? null, exam: EXAM[c.id] ?? null }] : [];
         }
         const f = LINEUP_FILES[m.id];
         return [{ id: m.id, name: m.name, quant: m.quant, size: f?.size ?? null, params_b: m.params_b || null, active_b: m.active_b ?? null, blurb: m.blurb, why: whyNot(m, f), score: SCORE[m.id] ?? null }];
       }),
     })),
   }));
-  return { makers, hereFreeMb, hereTotalMb, llama: LLAMA_TAG };
+  return { makers, hereFreeMb, hereTotalMb, hereDiskMb, llama: LLAMA_TAG };
 }

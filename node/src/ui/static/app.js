@@ -3683,11 +3683,13 @@ const VIEWS = {
       // one tap for someone who does not know the names (31.12.2026): the highest score that fits
       // what is free now, on the same measure as the list
       const list = tree.flatMap((k) => k.series.flatMap((x) => x.models)).filter((m) => m.catalog && !m.off && m.score != null).sort((a, b) => b.score - a.score);
-      const good = list.find((m) => !m.tight);
       // and a clearly better one this computer holds once other programs are closed: at most three
       // quarters of what it could ever give, so "close them" is something a person can do
       const max = Math.round((S.lineup.hereTotalMb ?? 0) * 0.7);
-      const better = listMode() === 'here' ? list.find((m) => m.tight && m.needMb <= max * 0.75 && m.score >= (good?.score ?? 0) + 10) : null;
+      const hereOnly = listMode() === 'here';
+      const diskMb = hereOnly ? S.lineup.hereDiskMb ?? null : null;
+      const { good, better, noDisk } = wiz.startPicks(list, { diskMb, closeMb: hereOnly ? max * 0.75 : null });
+      if (noDisk) out.push(para(`this computer's disk has ${(diskMb / 1024).toFixed(1)} GB free: a model that is not here yet and does not fit on it is not suggested.`, 'hint'));
       const pickOne = (m, why, tag) => card(m.name, `${m.here ? 'already on this computer' : `${gb(m.size)} to download, once`} · ${why}`, () => { settings.model = m.id; saveSettings(); pickModel(m.id); }, tag);
       if ((good || better) && !held) {
         const top = [];

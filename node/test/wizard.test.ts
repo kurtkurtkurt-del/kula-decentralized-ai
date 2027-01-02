@@ -15,6 +15,7 @@ const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'kula-wiz-home-'));
 process.env.KULA_NODE_HOME = HOME;
 after(() => fs.rmSync(HOME, { recursive: true, force: true }));
 
+const brain = await import('../src/godseye/branches/models.ts');
 const wiz = await import('../src/ui/static/wizard.js');
 const { Engine } = await import('../src/ui/engine.ts');
 const { writePeers, readPeers } = await import('../src/peers.ts');
@@ -841,4 +842,35 @@ test('the rows the server really sends (engine.peers): ready with its ways, tick
     assert.deepEqual(wiz.whereTicked([row]), ['w1']);
     assert.deepEqual(wiz.tickRows([row], ['cable:S']).map((r: any) => r.ticked), [true]);
   } finally { await engine.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the first suggestion and the brain choose the same model, over the real catalog and every memory and disk (2.1.2027)', async () => {
+  const { lineupView } = await import('../src/ui/lineup.ts');
+  const view = lineupView(8000, 16000, 50_000);
+  assert.equal(view.hereDiskMb, 50_000);
+  const all = view.makers.flatMap((k) => k.series.flatMap((s) => s.models)).filter((m) => m.score != null && !m.why && m.size)
+    .map((m, i) => ({ ...m, size: m.size!, needMb: Math.round((m.size! / 1048576) * 1.1 + 400), catalog: true, here: i % 4 === 0, file: m.id, quant: null }));
+  assert.ok(all.length > 20 && all.some((m) => m.exam));
+  let some = 0;
+  for (let mem = 500; mem <= 40_000; mem += 250) for (const disk of [null, 600, 2000, 6000]) {
+    const s: any = { host: { diskFreeMb: disk }, models: all };
+    const list = [...brain.ranked(all as any)].map((m: any) => ({ ...m, tight: m.needMb > mem }));
+    const want = brain.bestOf(list.filter((m) => !m.tight && brain.diskFor(s, m)), () => null);
+    const got = wiz.startPicks(list, { diskMb: disk }).good;
+    assert.equal(got?.id ?? null, want?.id ?? null, `memory ${mem}, disk ${disk}`);
+    if (got) some++;
+  }
+  assert.ok(some > 100);
+});
+
+test('first suggestions: kula\'s own questions decide near scores, a full disk rules a download out and says so', () => {
+  const m = (id: string, score: number, right: number | null, o = {}) => ({ id, score, exam: right == null ? null : { right, of: 30 }, here: false, size: 2048 * 1048576, needMb: 2000, tight: false, ...o });
+  const list = [m('a', 40, 20), m('b', 33, 23), m('c', 20, 30)];
+  assert.equal(wiz.startPicks(list).good.id, 'b');   // near in score, 3 more right; c is too far below
+  assert.deepEqual(wiz.startPicks(list, { diskMb: 2000 }), { good: null, better: null, noDisk: true });
+  assert.equal(wiz.startPicks([m('a', 40, 20), m('b', 33, 23, { here: true })], { diskMb: 2000 }).good.id, 'b');
+  const big = m('big', 60, null, { tight: true, needMb: 5000 });
+  assert.equal(wiz.startPicks([big, ...list], { closeMb: 6000 }).better.id, 'big');
+  assert.equal(wiz.startPicks([big, ...list], { closeMb: 4000 }).better, null);
+  assert.equal(wiz.startPicks([m('big', 60, 22, { tight: true, needMb: 5000 }), ...list], { closeMb: 6000 }).better, null);   // behind in kula's questions
 });

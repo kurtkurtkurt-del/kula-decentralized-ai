@@ -1860,7 +1860,7 @@ export class Engine {
   }
 
   // the model picker's tree (makers, series, models), with this computer's free and total memory
-  lineup(): LineupView { return lineupView(freeRamMB(), Math.round(os.totalmem() / MB)); }
+  lineup(): LineupView { return lineupView(freeRamMB(), Math.round(os.totalmem() / MB), this.diskFreeMb()); }
 
   models(): ModelRow[] {
     const use = readUse();
