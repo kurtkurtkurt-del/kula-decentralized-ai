@@ -32,8 +32,12 @@ export function packageRoot(): string {
 
 // The repository root above node/, following git worktrees back to the main
 // checkout, because a shared build lives next to the main checkout.
+// Asked of git once: it does not change while this program runs, and the model list asks for it per
+// model (until 2.1.2027 a git process each time, 53 for one look at the list).
+let rootsKnown: string[] | null = null;
 export function repoRoots(): string[] {
   if (isPacked()) return [];
+  if (rootsKnown) return [...rootsKnown];
   const roots = new Set<string>();
   const pkg = packageRoot();
   roots.add(path.dirname(pkg));
@@ -42,5 +46,6 @@ export function repoRoots(): string[] {
       .toString().trim();
     if (common) roots.add(path.dirname(common));
   } catch {}
-  return [...roots];
+  rootsKnown = [...roots];
+  return [...rootsKnown];
 }
