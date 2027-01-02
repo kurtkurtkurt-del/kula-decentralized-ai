@@ -328,3 +328,30 @@ test('the cards say what a model is judged by, and that kula has not tried it wh
   for (let i = 0; i < 4; i++) two.look(snap({ host: { name: 'mac', freeMb: 9000 }, models: [eight] }));
   assert.match(two.card('models:pick:llama3.1-8b').why, /kula has not tried it itself/);
 });
+
+test('no card offers a download the disk here has no room for; one already here is still offered (2.1.2027)', async () => {
+  const { KEEP_FREE_BYTES } = await import('../src/policy.ts');
+  assert.equal(models.KEEP_DISK_MB * 1048576, KEEP_FREE_BYTES);   // the download's own rule
+  const cur = model({ id: 'cur', name: 'Cur', needMb: 1500, size: 1e9 });
+  const away = model({ id: 'away', name: 'Away', needMb: 3000, size: 3000 * 1048576, here: false });
+  const near = (over: number | null, work = {}, ms = [cur, away], devices: any[] = []) =>
+    snap({ host: { name: 'mac', freeMb: 9000, diskFreeMb: over == null ? null : 3000 + 512 + over }, models: ms, devices, work });
+  const ids = (...looks: any[]) => { const b = branch(); for (const s of looks) for (let i = 0; i < 4; i++) b.look(s()); return b.b.view().suggestions.map((c: any) => c.id); };
+  const on = { loaded: loaded('here', cur, [local]) };
+  // nothing loaded
+  assert.ok(ids(() => near(0)).includes('models:pick:away'));
+  assert.ok(ids(() => near(null)).includes('models:pick:away'));   // a disk nobody could read stops nothing
+  assert.deepEqual(ids(() => near(-1)), ['models:pick:cur']);
+  // loaded here
+  assert.ok(ids(() => near(0, on)).includes('models:bigger:away'));
+  assert.deepEqual(ids(() => near(-1, on)), []);
+  assert.ok(ids(() => near(-1, on, [cur, { ...away, here: true }])).includes('models:bigger:away'));
+  // loaded on a phone only: it fetches onto its own disk
+  const phone = { loaded: loaded('apart', cur, [{ id: 'p1', name: 'pixel', local: false, busy: false, tps: null, done: 0 }]) };
+  assert.ok(ids(() => near(-1, phone, [cur, away], [dev()])).includes('models:bigger:away'));
+  // photos came, nothing here sees them
+  const eye = model({ id: 'eye', name: 'Eye', vision: true, here: false, size: 3000 * 1048576 });
+  const photos = (n: number) => ({ photos: { n, unseen: n, at: AT } });
+  assert.ok(ids(() => near(0, photos(1), [cur, eye])).includes('models:vision:eye'));
+  assert.ok(!ids(() => near(-1, photos(1), [cur, eye])).includes('models:vision:eye'));
+});

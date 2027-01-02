@@ -16,6 +16,7 @@
 // Better (1.1.2027, until then: bigger): the model's score from public tests, kula's own questions
 // where two near scores both sat them, and not too slow to talk to. Without scores (the phone's look,
 // the person's own files) size still decides, as before.
+// A model that is not here is offered onto this computer only when its disk has room for it (2.1.2027).
 // Places, fits and speeds are decide.ts's; a device limits or trust says no to is never suggested.
 // Each card holds SHOW looks before it shows and goes HIDE looks after, with SLACK to stay.
 // Notes: when photos last came, and when one could not be seen (the engine's counts restart with it).
@@ -76,6 +77,14 @@ export function stepUp(cur: EyeModel, m: EyeModel): boolean {
 
 /** what a model is judged by, in words */
 const judged = (m: EyeModel) => (scored(m) ? `${m.score} of 100 in kula's reading of public tests${m.exam ? `, ${m.exam.right} of ${m.exam.of} in kula's own questions` : '; kula has not tried it itself'}` : null);
+/** free disk a download must leave, MB: policy.ts KEEP_FREE_BYTES, which stops one that would not */
+export const KEEP_DISK_MB = 512;
+/** is there disk here for a model that is not here yet: the download's own rule. a disk nobody could
+ *  read stops nothing. slack (under 1) lets a card that shows stay while the free disk wobbles */
+export function diskFor(s: Snapshot, m: EyeModel, slack = 1): boolean {
+  const free = s.host.diskFreeMb;
+  return m.here || free == null || (m.size / 1048576 + KEEP_DISK_MB) * slack <= free;
+}
 /** a load on this computer of a model not here downloads it first (kula's engine): say so and how big */
 const fetchedFirst = (m: EyeModel, seats: Seat[]) => (!m.here && seats.some((x) => x.local) ? `it is fetched first (${gb1(m.size / 1048576)})` : null);
 
@@ -130,10 +139,12 @@ export function create(ctx: BranchCtx): Branch {
     const models = seesNow ? all : all.filter((m) => !m.vision);
     const host = fl.seats.find((x) => x.local) ?? null;
     const order = ranked(models);
+    // a load that runs here fetches a model that is not here: no disk for it, no card (a phone fetches onto its own)
+    const room = (seats: Seat[], m: EyeModel) => !seats.some((x) => x.local) || diskFor(s, m, slack);
 
     if (!L && !s.work.loading) {
       // pick: the best model that runs whole somewhere
-      const m = bestOf(order.filter((x) => alone(fl, x, slack)), (x) => alone(fl, x, slack)?.tps ?? null);
+      const m = bestOf(order.filter((x) => { const a = alone(fl, x, slack); return !!a && room(a.seats, x); }), (x) => alone(fl, x, slack)?.tps ?? null);
       const p = m ? alone(fl, m, slack) : null;
       const planner = ctx.peek('planner')?.suggestions ?? [];
       const tail = cardId('', m?.id ?? '');   // ":<model id>", how the planner's card ids end
@@ -150,7 +161,7 @@ export function create(ctx: BranchCtx): Branch {
       const cur = modelOf(s, L.model.id) ?? modelOf(s, L.model.file);
       const seats = seatsNow(s, fl);
       if (cur && seats?.length) {
-        const fits = (m: EyeModel) => seats.every((x) => (L.mode === 'apart' ? canApart(x, m, slack) : canAlone(x, m, slack)));
+        const fits = (m: EyeModel) => room(seats, m) && seats.every((x) => (L.mode === 'apart' ? canApart(x, m, slack) : canAlone(x, m, slack)));
         // bigger: a step up that fits every place it runs on
         const big = bestOf(order.filter((m) => m.id !== cur.id && stepUp(cur, m) && fits(m)), (m) => slowest(seats, m));
         if (big) {
@@ -169,7 +180,7 @@ export function create(ctx: BranchCtx): Branch {
       if (cur && notes.loopAt != null && s.at - notes.loopAt <= LOOP_RECENT && (notes.loopModel === cur.id || notes.loopModel === L.model.id || notes.loopModel === L.model.file)) {
         // a real step up (BIGGER × its memory) that fits every place it runs on; one already here
         // first (no download for a fix), the smallest such; else the smallest that fits (models is biggest first)
-        const fit = seats?.length ? models.filter((m) => m.id !== cur.id && m.needMb >= cur.needMb * BIGGER && seats.every((x) => (L.mode === 'apart' ? canApart(x, m, slack) : canAlone(x, m, slack)))) : [];
+        const fit = seats?.length ? models.filter((m) => m.id !== cur.id && m.needMb >= cur.needMb * BIGGER && room(seats, m) && seats.every((x) => (L.mode === 'apart' ? canApart(x, m, slack) : canAlone(x, m, slack)))) : [];
         const fitHere = fit.filter((m) => m.here);
         const up = fitHere[fitHere.length - 1] ?? fit[fit.length - 1] ?? null;
         const times = (notes.loopN ?? 0) > 1 ? `${notes.loopN} times` : 'once';
@@ -195,7 +206,7 @@ export function create(ctx: BranchCtx): Branch {
           const dropped = strict ? x.ramMb < was * DROP : x.ramMb < was * (DROP + (1 - DROP) / 2);
           if (!over || !dropped) continue;
           const seatsAll = seatsNow(s, fl) ?? [x];
-          const fitsAll = (m: EyeModel) => m.needMb < cur.needMb && m.needMb > 0 && seatsAll.every((y) => (L.mode === 'apart' ? canApart(y, m) : canAlone(y, m)));
+          const fitsAll = (m: EyeModel) => m.needMb < cur.needMb && m.needMb > 0 && room(seatsAll, m) && seatsAll.every((y) => (L.mode === 'apart' ? canApart(y, m) : canAlone(y, m)));
           // on this computer, one already here first: the fix for a memory warning is not a download
           const local = seatsAll.some((y) => y.local);
           const speed = (m: EyeModel) => slowest(seatsAll, m);
@@ -215,7 +226,7 @@ export function create(ctx: BranchCtx): Branch {
     if (host && !s.work.loading) {
       const speed = (m: EyeModel) => tpsOn(host, m);
       const hereBest = bestOf(order.filter((m) => m.here && canAlone(host, m, slack)), speed);
-      const want = bestOf(order.filter((m) => m.catalog && !m.here && canAlone(host, m, slack) && (!hereBest || stepUp(hereBest, m))), speed);
+      const want = bestOf(order.filter((m) => m.catalog && !m.here && diskFor(s, m, slack) && canAlone(host, m, slack) && (!hereBest || stepUp(hereBest, m))), speed);
       const picked = out.some((c) => c.action?.do === 'load' && c.action.model === want?.id);
       if (want && !picked) {
         out.push({
@@ -229,7 +240,7 @@ export function create(ctx: BranchCtx): Branch {
     // vision: photos came that nothing here could see
     const seesHere = s.models.some((m) => m.vision && m.here);
     if (!seesHere && notes.unseenAt != null && s.at - notes.unseenAt <= PHOTOS_RECENT) {
-      const v = [...s.models].filter((m) => m.vision && m.catalog).sort((a, b) => a.needMb - b.needMb)[0];
+      const v = [...s.models].filter((m) => m.vision && m.catalog && diskFor(s, m, slack)).sort((a, b) => a.needMb - b.needMb)[0];
       if (v) {
         out.push({
           id: cardId('models', 'vision', v.id), kind: 'suggest', weight: 3, action: s.work.llama ? { do: 'fetch', model: v.id } : { do: 'open', panel: 'settings' }, label: s.work.llama ? 'fetch' : 'settings',
@@ -283,6 +294,7 @@ export function create(ctx: BranchCtx): Branch {
           rows.push([seatName(s, x), m ? `${m.name} · ${gb1(m.needMb)} of ${gb1(x.capMb)} · ${tpsWord(tpsOn(x, m))}` : `no model fits ${gb1(x.capMb)}`]);
         }
         if (L && heldHere(s)) rows.push(['here now', `${L.model.name} holds about ${gb1(heldHere(s))} of this computer's memory`]);
+        if (s.host.diskFreeMb != null) rows.push(['disk here', `${gb1(s.host.diskFreeMb)} free${models.some((m) => m.catalog && !m.here) && !models.some((m) => m.catalog && !m.here && diskFor(s, m)) ? ', too little to fetch another model' : ''}`]);
         rows.push(['photos', s.work.photos ? `${s.work.photos.n} since kula-node started${s.work.photos.unseen ? `, ${s.work.photos.unseen} nothing could see` : ''}` : 'not counted yet']);
       }
       return {
