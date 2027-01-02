@@ -74,7 +74,7 @@ section.time h2{font-family:var(--display);font-size:1.1rem;margin:0}
 
 <script>
 // Update here when kula gains a feature: add a box to its branch, set s: ok | field | wip | plan, and v: the version.
-const UPDATED = "1 Ocak 2027";
+const UPDATED = "2 Ocak 2027";
 const BRANCHES = [
   {t:"Yakındaki cihazları bağlama", s:"aynı oda, aynı wi-fi, kablo", boxes:[
     {t:"Telefonu QR ile ekleme", d:"Telefon bilgisayarın QR kodunu okuyup katılır.", s:"ok", v:"0.2"},
@@ -112,6 +112,7 @@ const BRANCHES = [
   {t:"Model türleri ve sohbet", s:"ne tür işler yapılıyor", boxes:[
     {t:"Sohbet modeli", d:"Puanı 100 üzerinden; cihazlara sığan en iyisini önerir.", s:"ok", v:"sonraki"},
     {t:"En büyüğü değil, en iyisi", d:"Beyin modeli puanına, kula'nın kendi 30 sorusuna ve hızına göre önerir; neye baktığını kartta yazar. Türkçe ayrıca tartılmıyor.", s:"ok", v:"sonraki"},
+    {t:"Diske bakar", d:"Yer yoksa model indirme önermez. Disk dolarken bir aydır kullanılmayan en büyük modeli söyler; silmeyi yalnız sen yaparsın. Kullanım 2 Ocak'tan beri yazılıyor.", s:"ok", v:"sonraki"},
     {t:"Kodlama modeli", d:"Başlangıç menüsünde ayrı bir seçenek.", s:"ok", v:"sonraki"},
     {t:"Görüntü tanıma", d:"Sohbete 3 fotoğraf; SmolVLM 500M, SmolVLM2 2.2B, Gemma 3 4B.", s:"ok", v:"0.2"},
     {t:"Beceriler (/)", d:"Basitçe anlat, yazımı düzelt, özetle, çevir; 4 eğlenceli; kendi becerin.", s:"ok", v:"sonraki"},
